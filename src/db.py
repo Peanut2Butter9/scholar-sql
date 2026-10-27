@@ -10,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 BUILD_PATH = DATA / "scholar.db"     # dibuat ulang oleh ingest_openalex.py setiap build
-# Database yang dipakai pipeline dan evaluasi. Setelah M0 dibekukan, arahkan ke snapshot bertanggal
-# (01_database.ipynb, bagian terakhir), mis. DATA / "scholar_2026-11-01.db", supaya gold tidak bergeser.
-DB_PATH = BUILD_PATH
+# Database yang dipakai pipeline dan evaluasi: snapshot beku M0 (01_database.ipynb, bagian 8), supaya
+# hasil gold tidak bergeser. sha256 0dc02fbbd2726543..., 6.828 paper, OpenAlex 27 Okt 2026.
+DB_PATH = DATA / "scholar_2026-10-27.db"
 SCHEMA_SQL = ROOT / "schema.sql"
 
 MAX_ROWS = 200        # baris maksimum yang dikembalikan ke pipeline (dan LLM)

@@ -83,8 +83,8 @@ CREATE TABLE citations (
     PRIMARY KEY (citing_id, cited_id)
 );
 
--- Benchmark datasets named in a paper's title or abstract (keyword match, so it can miss a
--- dataset that is used but not named in the abstract).
+-- Benchmark datasets NAMED in a paper's title or abstract (keyword match). Named is not always used:
+-- a paper may only mention a benchmark, and one used but not named in the abstract is missing.
 CREATE TABLE paper_datasets (
     paper_id TEXT NOT NULL REFERENCES papers(paper_id),
     dataset TEXT NOT NULL,               -- canonical name, e.g. 'MVTec AD', 'VisA', 'UCSD Ped2'

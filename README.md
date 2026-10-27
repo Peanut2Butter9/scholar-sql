@@ -42,7 +42,7 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 | Milestone | What | Status |
 |---|---|---|
 | – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 56 offline tests; end-to-end checked with Gemini on 2 questions |
-| M0 | Database from OpenAlex and frozen question sets | 🔧 tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers); hand labels and snapshot pending; question sets not started |
+| M0 | Database from OpenAlex and frozen question sets | 🔧 tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); question sets not started |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ⬜ pipeline runs, not evaluated |
 | M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set to write |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
@@ -74,6 +74,21 @@ primary_topic: T11512 | T12111      year: 2018–2026      type: article | confe
 ```
 
 On 27 Oct 2026 the filter matched 7,012 works (6,972 five days earlier); on 22 Oct it covered 111 of the 189 ScholarRAG papers OpenAlex knows, and the ingest adds the rest by arXiv DOI. After merging versions of the same paper (220 works into 169 papers, see Known limitations), the database holds 6,828 papers (189 of the 200 ScholarRAG papers), 18,673 authors, 2,954 institutions and 51,689 citations among its papers; 28% of papers have no abstract and 23% are on arXiv.
+
+**Frozen snapshot.** Every gold result and score from M1 on is computed on `data/scholar_2026-10-27.db` (OpenAlex fetch of 27 Oct 2026, sha256 `0dc02fbbd2726543…`, read-only; `db.DB_PATH`). A new fetch only rebuilds `data/scholar.db`. `01_database.ipynb` part 8 prints the hash, so a copy can be checked. The file (24 MB) is not in git.
+
+| Table | Rows |
+|---|---|
+| `papers` | 6,828 |
+| `authors` | 18,673 |
+| `paper_authors` | 26,296 |
+| `institutions` | 2,954 |
+| `affiliations` | 26,226 |
+| `venues` | 1,624 |
+| `topics` | 303 |
+| `paper_topics` | 20,484 |
+| `citations` | 51,689 |
+| `paper_datasets` | 2,627 |
 
 ## Guardrails
 
@@ -153,9 +168,9 @@ Python 3.12, from `~/Projects/scholar-sql`:
 
 ## Known limitations
 
-- **Snapshot drift.** OpenAlex changes daily (`cited_by_count`, new papers, author merges), and gold results are computed on the database. Freeze a dated copy (e.g. `scholar_2026-11-01.db`) before freezing set A, and evaluate against that copy.
-- **Corpus filter.** Works without an OpenAlex abstract (28%) are matched on the title only, and the keyword filter misses 78 of the 189 ScholarRAG papers (added back by DOI). The corpus still needs a manual check for off-topic papers.
-- **Dataset mentions** are keyword matches on title and abstract: a benchmark used but not named in the abstract is missed, and "Avenue" or "ShanghaiTech" can match other meanings.
+- **Snapshot drift.** OpenAlex changes daily: the filter matched 6,972 works on 22 Oct and 7,012 on 27 Oct, and `cited_by_count` grows. Scores are only comparable on the frozen `scholar_2026-10-27.db`; a later snapshot needs its gold results recomputed and its scores reported separately.
+- **Corpus filter.** Works without an OpenAlex abstract (28%) are matched on the title only, and the keyword filter misses 78 of the 189 ScholarRAG papers (added back by DOI). A hand check of 50 random papers found 3 off-topic (6.0%; 95% interval 2.1–16.2%), under the 10% threshold, so the filter stays; the three (solar panels, a reinforcement-learning method, a general outlier-exposure method) share no keyword that could be excluded (`eval/m0_corpus_sample.csv`).
+- **Dataset mentions** are keyword matches on title and abstract and record that a benchmark is *named*, not that it is used: "saturation on mainstream datasets such as MVTec" counts. In a hand check, 30 of 30 random matches named the benchmark (95% interval 88.6–100%; `eval/m0_dataset_sample.csv`). Recall is not measured: a benchmark used but not named in the abstract is missed, and 28% of papers have no abstract.
 - **Strict execution accuracy.** An extra column (e.g. an id next to a title) counts as wrong, as in BIRD. Error analysis in M5 should separate these from real errors.
 - **OpenAlex metadata quality.** Author disambiguation and affiliations are imperfect: 15% of authorships list no institution, and 3% of institutions have no country.
 - **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
@@ -163,6 +178,5 @@ Python 3.12, from `~/Projects/scholar-sql`:
 
 ## Next steps (M0)
 
-1. Get an OpenAlex key, finish the fetch, and check the corpus (sample 50 titles for off-topic papers; adjust `FILTER` if needed). Record row counts and the snapshot date here.
-2. Write sets A, B and C by hand and freeze them as `eval/questions_v1.csv`.
-3. M1: run the v0 baseline on set A and report execution accuracy per category.
+1. Write sets A, B and C by hand in `eval/questions_v1_draft.csv` (rules in `eval/QUESTIONS.md`), check them with `src/check_questions.py`, and freeze them as `eval/questions_v1.csv`.
+2. M1: run the v0 baseline on set A and report execution accuracy per category.
