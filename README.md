@@ -41,7 +41,7 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 56 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 85 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | 🔧 tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); question sets not started |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ⬜ pipeline runs, not evaluated |
 | M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set to write |
@@ -130,8 +130,10 @@ src/
 ├── llm.py                  # Gemini with JSON-schema output, retries, daily-quota stop
 ├── graph.py                # LangGraph pipeline, prompts (PROMPT_VERSION)
 ├── evaluate.py             # execution accuracy, resumable runs, summaries
-└── check_questions.py      # checks a question file before it is frozen
+├── check_questions.py      # checks a question file before it is frozen
+└── practice.py             # SQL exercises and their checker (00_sql_practice.ipynb)
 tests/                      # offline: fixture database + scripted LLM, no API calls
+00_sql_practice.ipynb       # 19 graded SQL exercises on the snapshot, in 6 levels
 01_database.ipynb           # M0: database checks, label samples, dated snapshot
 eval/
 ├── QUESTIONS.md            # how to write sets A–D
@@ -156,7 +158,8 @@ Python 3.12, from `~/Projects/scholar-sql`:
 4. **Check the database:** register the kernel once (`.venv/bin/python -m ipykernel install --user --name scholar-sql`), open `01_database.ipynb` with **Python 3.12 (scholar-sql)** and Run All. Parts 4–5 write label files after the full fetch; part 8 freezes the snapshot.
 5. **Tests:** `.venv/bin/python -m pytest` (offline).
 6. **Check a question file:** `.venv/bin/python src/check_questions.py eval/questions_v1_draft.csv --show 5`.
-7. **Ask one question:**
+7. **SQL practice:** `00_sql_practice.ipynb`, 19 exercises from `SELECT` to window functions; `check(n, sql)` grades an answer with the same rule as execution accuracy and says why it is wrong.
+8. **Ask one question:**
    ```python
    import sys; sys.path.insert(0, "src")
    import db, llm, graph as pipeline
@@ -164,7 +167,7 @@ Python 3.12, from `~/Projects/scholar-sql`:
    s = pipeline.ask(g, "Which 3 datasets are mentioned in the most papers?")
    print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
    ```
-8. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` (SQL only; add `--with-answer` for answers). About 1,500 input tokens per SQL call with the whole schema in the prompt.
+9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` (SQL only; add `--with-answer` for answers). About 1,500 input tokens per SQL call with the whole schema in the prompt.
 
 ## Known limitations
 
