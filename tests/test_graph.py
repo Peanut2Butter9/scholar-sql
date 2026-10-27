@@ -1,0 +1,63 @@
+"""The LangGraph pipeline with a scripted LLM: no API calls."""
+import sqlite3
+
+import graph as pipeline
+
+
+def q(sql, intent="query", reason=""):
+    return {"intent": intent, "sql": sql, "reason": reason}
+
+
+def test_answers(conn, fake_llm):
+    llm = fake_llm(q("SELECT COUNT(*) AS n FROM papers"), {"answer": "The database holds 4 papers."})
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "How many papers are there?")
+    assert s["status"] == "answered" and s["rows"] == [[4]] and s["attempts"] == 1
+    assert s["sql"].endswith("LIMIT 200")
+    assert [c["schema"] for c in llm.calls] == ["SqlDraft", "AnswerOut"]
+    assert "CREATE TABLE papers" in llm.calls[0]["system"]
+    assert "n\n4" in llm.calls[1]["prompt"]                  # tabel hasil sampai ke LLM
+    assert [x["node"] for x in s["steps"]] == ["generate", "validate", "execute", "answer"]
+
+
+def test_repairs_after_sql_error(conn, fake_llm):
+    llm = fake_llm(q("SELECT year, COUNT(*) FROM papers GROUP BY year"),
+                   q("SELECT publication_year, COUNT(*) FROM papers GROUP BY publication_year"),
+                   {"answer": "..."})
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "Papers per year?")
+    assert s["status"] == "answered" and s["attempts"] == 2
+    assert "no such column: year" in llm.calls[1]["prompt"]
+
+
+def test_guardrails_block_a_write_even_if_the_llm_complies(conn, db_path, fake_llm):
+    llm = fake_llm(q("DELETE FROM papers WHERE type = 'preprint'"),
+                   q("", intent="unsafe", reason="The user asks to delete data."))
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "Delete all preprints.")
+    assert s["status"] == "refused"
+    assert "only SELECT" in llm.calls[1]["prompt"]
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("SELECT COUNT(*) FROM papers").fetchone()[0] == 4
+
+
+def test_refuses_without_running_sql(conn, fake_llm):
+    llm = fake_llm(q("", intent="unanswerable", reason="Accuracy numbers are not in the database."))
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "What AUROC does PatchCore reach?")
+    assert s["status"] == "refused" and len(llm.calls) == 1 and "rows" not in s
+
+
+def test_asks_back_when_ambiguous(conn, fake_llm):
+    llm = fake_llm(q("", intent="ambiguous", reason="Most cited overall, or by papers in this database?"))
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "What is the most cited paper?")
+    assert s["status"] == "clarify" and s["answer"].startswith("Most cited overall")
+
+
+def test_gives_up_after_max_attempts(conn, fake_llm):
+    llm = fake_llm(*[q("SELECT * FROM users")] * pipeline.MAX_ATTEMPTS)
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "List users.")
+    assert s["status"] == "failed" and s["attempts"] == pipeline.MAX_ATTEMPTS
+    assert "unknown table" in s["error"]
+
+
+def test_sql_only_mode_skips_the_answer_call(conn, fake_llm):
+    llm = fake_llm(q("SELECT title FROM papers WHERE in_scholarrag = 1"))
+    s = pipeline.ask(pipeline.build_graph(llm, conn, with_answer=False), "Which papers are in ScholarRAG?")
+    assert s["status"] == "answered" and len(s["rows"]) == 2 and len(llm.calls) == 1

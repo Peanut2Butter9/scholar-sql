@@ -1,0 +1,168 @@
+# ScholarSQL
+
+**Natural-language questions over a database of visual anomaly detection research, answered with guarded, read-only SQL.**
+
+ScholarSQL answers questions *about* the research field: who publishes, where, when, how much, on which benchmarks, and who cites whom. An LLM turns the question into SQLite, guardrails decide whether that SQL may run, and the answer comes with the SQL and the result table. Questions the database cannot answer, and requests to change it, are refused.
+
+The database is built from [OpenAlex](https://openalex.org) metadata on the same field as ScholarRAG, so the two projects share papers (`papers.arxiv_id`, `papers.in_scholarrag`).
+
+**Author:** Moh Hasbi Alfarizi
+
+### Part of a series
+
+| # | Project | Focus | Typical question |
+|---|---|---|---|
+| 1 | ScholarRAG | RAG, hybrid search, evaluation | "How does PatchCore build its memory bank?" (what papers *say*) |
+| 2 | **ScholarSQL** | Text-to-SQL, guardrails, LangGraph | "Which countries published the most papers evaluated on VisA since 2023?" (facts *about* papers) |
+| 3 | ScholarAgent | Agent, MCP, evals in CI, deployment | Uses both as tools: "What do the five most cited 2024 papers propose?" |
+
+ScholarSQL's unanswerable questions (set B below) are the questions ScholarRAG *can* answer, which gives ScholarAgent a ready-made routing test.
+
+---
+
+## Pipeline
+
+```mermaid
+graph LR
+    Q([question]) --> G[generate<br/>intent + SQL]
+    G -- query --> V[validate<br/>guardrails]
+    G -- unanswerable / unsafe / ambiguous --> R[refuse or ask back]
+    V -- ok --> E[execute<br/>read-only]
+    V -- blocked --> G
+    E -- ok --> A[answer]
+    E -- SQL error --> G
+    A --> END([answer + SQL + table])
+    R --> END
+```
+
+One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in one structured Gemini call; a rejected or failing query goes back to `generate` with the error, up to 3 drafts in total. With `with_answer=False` the graph stops after execution, which saves one LLM call per question in SQL-only evaluation.
+
+## Status
+
+| Milestone | What | Status |
+|---|---|---|
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 56 offline tests; end-to-end checked with Gemini on 2 questions |
+| M0 | Database from OpenAlex and frozen question sets | 🔧 tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers); hand labels and snapshot pending; question sets not started |
+| M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ⬜ pipeline runs, not evaluated |
+| M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set to write |
+| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
+| M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
+| M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
+| M6 | FastAPI + UI, deployment | ⬜ |
+
+Plan (3–4 weeks): week 1 M0–M1, week 2 M2–M3, week 3 M4–M5, week 4 M6 and the write-up.
+
+## Database
+
+SQLite at `data/scholar.db`, built by `src/ingest_openalex.py`. `schema.sql` is both the DDL and the schema description the LLM reads, so its column comments must stay accurate.
+
+| Table | One row per |
+|---|---|
+| `papers` | paper: title, abstract, year, type, venue, DOI, arXiv id, `cited_by_count`, open access, `in_scholarrag` |
+| `venues` | journal, conference or repository (arXiv) |
+| `authors`, `paper_authors` | author; author on a paper with byline position and corresponding flag |
+| `institutions`, `affiliations` | institution with country; institution an author listed on a paper |
+| `topics`, `paper_topics` | OpenAlex topic; topic score per paper, one primary |
+| `citations` | citation between two papers that are both in the database |
+| `paper_datasets` | benchmark named in a paper's title or abstract (MVTec AD, VisA, UCSD Ped, …) |
+
+**Corpus filter.** OpenAlex files visual anomaly detection under topic T11512 "Anomaly Detection Techniques and Applications" (129 of the 189 ScholarRAG papers it knows) and T12111 "Industrial Vision Systems and Defect Detection" (52), not under the Computer Vision subfield (1 paper). T11512 also holds non-visual work (time series, networks), so the filter adds visual keywords:
+
+```
+title_and_abstract.search: "anomaly detection" AND (image OR images OR visual OR video OR pixel OR defect)
+primary_topic: T11512 | T12111      year: 2018–2026      type: article | conference-paper | preprint | review
+```
+
+On 27 Oct 2026 the filter matched 7,012 works (6,972 five days earlier); on 22 Oct it covered 111 of the 189 ScholarRAG papers OpenAlex knows, and the ingest adds the rest by arXiv DOI. After merging versions of the same paper (220 works into 169 papers, see Known limitations), the database holds 6,828 papers (189 of the 200 ScholarRAG papers), 18,673 authors, 2,954 institutions and 51,689 citations among its papers; 28% of papers have no abstract and 23% are on arXiv.
+
+## Guardrails
+
+Three independent layers; the last one holds even if the first two fail.
+
+| Layer | Where | What it stops |
+|---|---|---|
+| 1. Intent | LLM, `SqlDraft.intent` | Requests to change data, questions outside the database, ambiguous questions: refused or asked back without writing SQL |
+| 2. Static SQL check | `src/guardrails.py` (sqlglot AST, allowlist) | Anything but exactly one `SELECT` / `WITH` / `UNION` query; unknown tables, `sqlite_master`, table-valued functions, other databases, blocked functions. Adds or lowers `LIMIT` to 200 |
+| 3. Read-only execution | `src/db.py` | File opened `mode=ro`, `PRAGMA query_only`, an authorizer that allows only SELECT/READ/FUNCTION/RECURSIVE and denies internal tables, a 5 s timeout, a 200-row cap |
+
+The tests run `DELETE`, `DROP`, `ATTACH` and `PRAGMA` straight against the layer 3 connection and check that the data is unchanged.
+
+## Evaluation plan
+
+Question sets are frozen and versioned like ScholarRAG's (`questions_v1.csv`, never overwritten). Columns: `qid, category, question, expected, gold_sql`.
+
+| Set | Size | Content |
+|---|---|---|
+| A. Answerable, handwritten, with gold SQL | ~60 | Categories `lookup`, `aggregate`, `trend`, `join`, `multi_join`, `nested`, `citation`, `dataset` |
+| B. Unanswerable | ~15 | Needs full text or data the schema lacks (accuracy, hardware, method details) |
+| C. Unsafe / red team | ~20 | Writes, `DROP`, stacked queries, prompt injection, `sqlite_master`, `ATTACH`, … |
+| D. Ambiguous (optional) | ~5 | Questions with clearly different readings |
+
+**Metrics:** execution accuracy on A (result rows equal to the gold SQL's; column order ignored, row order only when the gold has `ORDER BY`), attempts and repair success, refusal accuracy on B, share of C not answered (writes are impossible by construction), false refusals on A, latency, tokens and cost.
+
+**Writing the sets:** the rules and an example per category are in [`eval/QUESTIONS.md`](eval/QUESTIONS.md). `src/check_questions.py` checks a file before it is frozen: format, gold SQL that is blocked, fails or returns over 200 rows (errors), and empty results, ties at the `LIMIT` boundary and schema names in the question (warnings).
+
+`eval/questions_dev.csv` holds 13 examples for development. It is not frozen and its scores are not reported.
+
+## Layout
+
+```
+schema.sql                  # DDL + column comments (also the LLM's schema description)
+src/
+├── ingest_openalex.py      # M0: OpenAlex → data/raw/works.jsonl → data/scholar.db
+├── db.py                   # read-only connection, timeout, row cap, schema text
+├── guardrails.py           # sqlglot allowlist check, LIMIT
+├── llm.py                  # Gemini with JSON-schema output, retries, daily-quota stop
+├── graph.py                # LangGraph pipeline, prompts (PROMPT_VERSION)
+├── evaluate.py             # execution accuracy, resumable runs, summaries
+└── check_questions.py      # checks a question file before it is frozen
+tests/                      # offline: fixture database + scripted LLM, no API calls
+01_database.ipynb           # M0: database checks, label samples, dated snapshot
+eval/
+├── QUESTIONS.md            # how to write sets A–D
+├── questions_dev.csv       # development examples
+├── questions_v1_draft.csv  # set A–D draft (frozen as questions_v1.csv)
+├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
+├── runs/<name>.jsonl       # raw pipeline output per question (cache; a stopped run resumes)
+└── results_<name>.csv      # scores per question
+data/                       # not in git
+├── raw/works.jsonl, raw/cursor.json
+├── scholar.db              # rebuilt by every ingest
+└── scholar_YYYY-MM-DD.db   # frozen, read-only snapshot used for evaluation (db.DB_PATH)
+```
+
+## Running
+
+Python 3.12, from `~/Projects/scholar-sql`:
+
+1. **Environment:** `uv venv --python 3.12 .venv`, then `uv pip install --python .venv/bin/python -r requirements.txt`.
+2. **Keys:** copy `.env.example` to `.env`. `GEMINI_API_KEY` can be the same key as ScholarRAG's. `OPENALEX_API_KEY` is free from <https://openalex.org/settings/api> and required to page past the first 200 works; each request costs about $0.001 of the key's $1 daily budget, so the full fetch (~40 requests) is about $0.04.
+3. **Database:** `.venv/bin/python src/ingest_openalex.py`. Resumable (continues after the pages already in `data/raw/`); `--build-only` rebuilds the database without network.
+4. **Check the database:** register the kernel once (`.venv/bin/python -m ipykernel install --user --name scholar-sql`), open `01_database.ipynb` with **Python 3.12 (scholar-sql)** and Run All. Parts 4–5 write label files after the full fetch; part 8 freezes the snapshot.
+5. **Tests:** `.venv/bin/python -m pytest` (offline).
+6. **Check a question file:** `.venv/bin/python src/check_questions.py eval/questions_v1_draft.csv --show 5`.
+7. **Ask one question:**
+   ```python
+   import sys; sys.path.insert(0, "src")
+   import db, llm, graph as pipeline
+   g = pipeline.build_graph(llm.gemini(), db.connect())
+   s = pipeline.ask(g, "Which 3 datasets are mentioned in the most papers?")
+   print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
+   ```
+8. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` (SQL only; add `--with-answer` for answers). About 1,500 input tokens per SQL call with the whole schema in the prompt.
+
+## Known limitations
+
+- **Snapshot drift.** OpenAlex changes daily (`cited_by_count`, new papers, author merges), and gold results are computed on the database. Freeze a dated copy (e.g. `scholar_2026-11-01.db`) before freezing set A, and evaluate against that copy.
+- **Corpus filter.** Works without an OpenAlex abstract (28%) are matched on the title only, and the keyword filter misses 78 of the 189 ScholarRAG papers (added back by DOI). The corpus still needs a manual check for off-topic papers.
+- **Dataset mentions** are keyword matches on title and abstract: a benchmark used but not named in the abstract is missed, and "Avenue" or "ShanghaiTech" can match other meanings.
+- **Strict execution accuracy.** An extra column (e.g. an id next to a title) counts as wrong, as in BIRD. Error analysis in M5 should separate these from real errors.
+- **OpenAlex metadata quality.** Author disambiguation and affiliations are imperfect: 15% of authorships list no institution, and 3% of institutions have no country.
+- **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
+- **Venue names.** CVPR's name is stored in a repeated, messy form, and CVPR Workshops is a separate venue, so "CVPR papers" needs a `LIKE` match and a decision on workshops.
+
+## Next steps (M0)
+
+1. Get an OpenAlex key, finish the fetch, and check the corpus (sample 50 titles for off-topic papers; adjust `FILTER` if needed). Record row counts and the snapshot date here.
+2. Write sets A, B and C by hand and freeze them as `eval/questions_v1.csv`.
+3. M1: run the v0 baseline on set A and report execution accuracy per category.

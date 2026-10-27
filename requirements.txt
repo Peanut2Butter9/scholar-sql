@@ -1,0 +1,11 @@
+langgraph>=1.2
+sqlglot>=30
+google-genai
+pydantic
+python-dotenv
+requests
+pandas
+pytest
+ipykernel
+nbformat
+nbclient
