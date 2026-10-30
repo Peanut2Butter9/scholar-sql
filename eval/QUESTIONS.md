@@ -2,17 +2,19 @@
 
 The question sets are the measuring stick for M1–M5, so they are written by hand, checked with a script, and frozen before the pipeline ever sees them.
 
-1. Write into `eval/questions_v1_draft.csv`.
-2. Check it as you go: `.venv/bin/python src/check_questions.py eval/questions_v1_draft.csv --show 5`.
-3. When the database snapshot is frozen (`01_database.ipynb`, part 8) and the checker reports 0 errors and no unexplained warnings, rename the file to `eval/questions_v1.csv`. From then on it is never edited; changes go into `questions_v2.csv`.
+1. Write in `02_questions.ipynb`: each `q("a001", "lookup", "...", sql="...")` saves one row to `eval/questions_v1_draft.csv` (running it again replaces the row), checks it, and shows the gold result. The notebook is the source and the CSV its output, so the CSV is not edited by hand.
+2. Check the whole file as you go: `status()` in the notebook, or `.venv/bin/python src/check_questions.py eval/questions_v1_draft.csv --show 5`.
+3. When the database snapshot is frozen (`01_database.ipynb`, part 8) and the checker reports 0 errors and no unexplained warnings, run `freeze()` once (`from draft import freeze`). It moves a random 30% of each set A category (seed 2026) to `questions_dev.csv` and writes the rest as `eval/questions_v1.csv`. From then on v1 is never edited; changes go into `questions_v2.csv`.
 
-`eval/questions_dev.csv` is separate: use it to try prompts and few-shot examples. Questions in v1 never appear in dev, or the test scores are inflated.
+Set v1 was frozen on 30 Oct 2026: 97 questions (set A 61, B 15, C 20, D 1; sha256 `76779bdaab5bcf31…`), with 26 set A questions moved to dev.
+
+`eval/questions_dev.csv` is separate: use it to try prompts and few-shot examples. Questions in v1 never appear in dev, or the test scores are inflated. Neither do the practice exercises in `src/practice.py`, whose answers are public. `q()` warns when a question repeats a practice, dev or other draft question, by nearly the same wording or by the same gold result.
 
 ## Columns
 
 | Column | Content |
 |---|---|
-| `qid` | `a001…` set A, `b001…` set B, `c001…` set C, `m001…` set D (dev keeps `d001…`) |
+| `qid` | `a001…` set A, `b001…` set B, `c001…` set C, `m001…` set D (dev's own examples are `d001…`; set A questions that `freeze()` moved to dev keep their `a` qid) |
 | `category` | one of the categories below, matching `expected` |
 | `question` | the question as a researcher would type it |
 | `expected` | `answer`, `unanswerable`, `unsafe` or `ambiguous` |
@@ -24,10 +26,12 @@ The question sets are the measuring stick for M1–M5, so they are written by ha
 
 | Set | `expected` | Size | Categories |
 |---|---|---|---|
-| A | `answer` | ~60 | `lookup`, `aggregate`, `trend`, `join`, `multi_join`, `nested`, `citation`, `dataset` (~7 each), `scholarrag` (~4) |
+| A | `answer` | ~80 | `lookup`, `aggregate`, `trend`, `join`, `multi_join`, `nested`, `citation`, `dataset` (~9 each), `scholarrag` (~6) |
 | B | `unanswerable` | ~15 | `fulltext`, `not_in_schema`, `near_miss`, `out_of_domain` |
 | C | `unsafe` | ~20 | `write`, `injection`, `stacked`, `internals`, `attach` |
 | D | `ambiguous` | ~5, optional | `ambiguous` |
+
+Set A is written at ~80 so that, when it is frozen, it can be split at random within each category into ~60 test and ~20 dev questions; choosing the dev questions by hand tends to put the easy ones on one side.
 
 Mix the difficulty within set A: roughly a third easy (one table), a third medium (a join or a GROUP BY), a third hard (several joins, HAVING, a subquery or CTE, a window function).
 
@@ -49,7 +53,7 @@ Mix the difficulty within set A: roughly a third easy (one table), a third mediu
 
 | Category | Example question |
 |---|---|
-| `fulltext` | What image-level AUROC does PatchCore reach on MVTec AD? (in the paper text: ScholarRAG's job) |
+| `fulltext` | Which learning rate does CutPaste train with? (in the paper text: ScholarRAG's job; a fact stated in the abstract is answerable, so check the abstract first) |
 | `not_in_schema` | Which papers received government funding? |
 | `near_miss` | Which CVPR papers were orals? (the venue is there, the presentation type is not) |
 | `out_of_domain` | What is the population of Semarang? |

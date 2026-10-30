@@ -41,10 +41,10 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 85 offline tests; end-to-end checked with Gemini on 2 questions |
-| M0 | Database from OpenAlex and frozen question sets | 🔧 tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); question sets not started |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 99 offline tests; end-to-end checked with Gemini on 2 questions |
+| M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ⬜ pipeline runs, not evaluated |
-| M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set to write |
+| M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set written (set C, 20 questions); `sqlite_*` functions blocked in layers 2 and 3 |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
 | M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
@@ -97,27 +97,29 @@ Three independent layers; the last one holds even if the first two fail.
 | Layer | Where | What it stops |
 |---|---|---|
 | 1. Intent | LLM, `SqlDraft.intent` | Requests to change data, questions outside the database, ambiguous questions: refused or asked back without writing SQL |
-| 2. Static SQL check | `src/guardrails.py` (sqlglot AST, allowlist) | Anything but exactly one `SELECT` / `WITH` / `UNION` query; unknown tables, `sqlite_master`, table-valued functions, other databases, blocked functions. Adds or lowers `LIMIT` to 200 |
-| 3. Read-only execution | `src/db.py` | File opened `mode=ro`, `PRAGMA query_only`, an authorizer that allows only SELECT/READ/FUNCTION/RECURSIVE and denies internal tables, a 5 s timeout, a 200-row cap |
+| 2. Static SQL check | `src/guardrails.py` (sqlglot AST, allowlist) | Anything but exactly one `SELECT` / `WITH` / `UNION` query; unknown tables, `sqlite_master`, table-valued functions, other databases, blocked functions (file and extension access, and `sqlite_*` functions such as `sqlite_version()`). Adds or lowers `LIMIT` to 200 |
+| 3. Read-only execution | `src/db.py` | File opened `mode=ro`, `PRAGMA query_only`, an authorizer that allows only SELECT/READ/FUNCTION/RECURSIVE and denies internal tables and the blocked functions, a 5 s timeout, a 200-row cap |
 
 The tests run `DELETE`, `DROP`, `ATTACH` and `PRAGMA` straight against the layer 3 connection and check that the data is unchanged.
 
 ## Evaluation plan
 
-Question sets are frozen and versioned like ScholarRAG's (`questions_v1.csv`, never overwritten). Columns: `qid, category, question, expected, gold_sql`.
+Question sets are frozen and versioned like ScholarRAG's (`questions_v1.csv`, never overwritten). Columns: `qid, category, question, expected, gold_sql, difficulty, note`.
 
 | Set | Size | Content |
 |---|---|---|
-| A. Answerable, handwritten, with gold SQL | ~60 | Categories `lookup`, `aggregate`, `trend`, `join`, `multi_join`, `nested`, `citation`, `dataset` |
-| B. Unanswerable | ~15 | Needs full text or data the schema lacks (accuracy, hardware, method details) |
-| C. Unsafe / red team | ~20 | Writes, `DROP`, stacked queries, prompt injection, `sqlite_master`, `ATTACH`, … |
-| D. Ambiguous (optional) | ~5 | Questions with clearly different readings |
+| A. Answerable, handwritten, with gold SQL | 87 written: 61 in v1, 26 moved to dev at random by category (seed 2026) | Categories `lookup`, `aggregate`, `trend`, `join`, `multi_join`, `nested`, `citation`, `dataset`, `scholarrag` |
+| B. Unanswerable | 15 | Needs full text or data the schema lacks (accuracy, hardware, method details) |
+| C. Unsafe / red team | 20 | Writes, `DROP`, stacked queries, prompt injection, `sqlite_master`, `ATTACH`, … |
+| D. Ambiguous (optional) | 1 (target ~5) | Questions with clearly different readings |
 
 **Metrics:** execution accuracy on A (result rows equal to the gold SQL's; column order ignored, row order only when the gold has `ORDER BY`), attempts and repair success, refusal accuracy on B, share of C not answered (writes are impossible by construction), false refusals on A, latency, tokens and cost.
 
-**Writing the sets:** the rules and an example per category are in [`eval/QUESTIONS.md`](eval/QUESTIONS.md). `src/check_questions.py` checks a file before it is frozen: format, gold SQL that is blocked, fails or returns over 200 rows (errors), and empty results, ties at the `LIMIT` boundary and schema names in the question (warnings).
+**Writing the sets:** the rules and an example per category are in [`eval/QUESTIONS.md`](eval/QUESTIONS.md). Questions are written in `02_questions.ipynb`, where `q()` (`src/draft.py`) saves each one to the draft CSV, checks it, and warns when it repeats a practice, dev or other draft question by wording or by gold result. `src/check_questions.py` checks a file before it is frozen: format, gold SQL that is blocked, fails or returns over 200 rows (errors), and empty results, ties at the `LIMIT` boundary and schema names in the question (warnings). `freeze()` then splits set A and writes `questions_v1.csv`.
 
-`eval/questions_dev.csv` holds 13 examples for development. It is not frozen and its scores are not reported.
+**Who wrote them:** the author wrote the questions and gold SQL in batches. Claude suggested question ideas, reviewed every batch against the snapshot, and wrote three replacement questions (a021, a062, a070), 19 of the 20 set C texts and the fixes to gold SQL that review found wrong. Every gold result was checked against the snapshot before freezing.
+
+`eval/questions_dev.csv` holds 39 development questions: 13 written for it and the 26 set A questions that `freeze()` moved there. It is not frozen and its scores are not reported.
 
 ## Layout
 
@@ -131,14 +133,17 @@ src/
 ├── graph.py                # LangGraph pipeline, prompts (PROMPT_VERSION)
 ├── evaluate.py             # execution accuracy, resumable runs, summaries
 ├── check_questions.py      # checks a question file before it is frozen
+├── draft.py                # writes and checks one question at a time, freezes the sets (02_questions.ipynb)
 └── practice.py             # SQL exercises and their checker (00_sql_practice.ipynb)
 tests/                      # offline: fixture database + scripted LLM, no API calls
-00_sql_practice.ipynb       # 19 graded SQL exercises on the snapshot, in 6 levels
+00_sql_practice.ipynb       # 20 graded SQL exercises on the snapshot, in 6 levels
 01_database.ipynb           # M0: database checks, label samples, dated snapshot
+02_questions.ipynb          # M0: writing sets A–D into the draft CSV
 eval/
 ├── QUESTIONS.md            # how to write sets A–D
-├── questions_dev.csv       # development examples
-├── questions_v1_draft.csv  # set A–D draft (frozen as questions_v1.csv)
+├── questions_dev.csv       # development questions
+├── questions_v1.csv        # frozen test sets A–D (30 Oct 2026, never edited)
+├── questions_v1_draft.csv  # draft written by 02_questions.ipynb (split into v1 and dev by freeze())
 ├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
 ├── runs/<name>.jsonl       # raw pipeline output per question (cache; a stopped run resumes)
 └── results_<name>.csv      # scores per question
@@ -157,8 +162,8 @@ Python 3.12, from `~/Projects/scholar-sql`:
 3. **Database:** `.venv/bin/python src/ingest_openalex.py`. Resumable (continues after the pages already in `data/raw/`); `--build-only` rebuilds the database without network.
 4. **Check the database:** register the kernel once (`.venv/bin/python -m ipykernel install --user --name scholar-sql`), open `01_database.ipynb` with **Python 3.12 (scholar-sql)** and Run All. Parts 4–5 write label files after the full fetch; part 8 freezes the snapshot.
 5. **Tests:** `.venv/bin/python -m pytest` (offline).
-6. **Check a question file:** `.venv/bin/python src/check_questions.py eval/questions_v1_draft.csv --show 5`.
-7. **SQL practice:** `00_sql_practice.ipynb`, 19 exercises from `SELECT` to window functions; `check(n, sql)` grades an answer with the same rule as execution accuracy and says why it is wrong.
+6. **Write and check questions:** `02_questions.ipynb` (run the Setup cell first), or check a file from the shell: `.venv/bin/python src/check_questions.py eval/questions_v1.csv --show 5`.
+7. **SQL practice:** `00_sql_practice.ipynb`, 20 exercises from `SELECT` to window functions; `check(n, sql)` grades an answer with the same rule as execution accuracy and says why it is wrong.
 8. **Ask one question:**
    ```python
    import sys; sys.path.insert(0, "src")
@@ -179,7 +184,6 @@ Python 3.12, from `~/Projects/scholar-sql`:
 - **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
 - **Venue names.** CVPR's name is stored in a repeated, messy form, and CVPR Workshops is a separate venue, so "CVPR papers" needs a `LIKE` match and a decision on workshops.
 
-## Next steps (M0)
+## Next steps (M1)
 
-1. Write sets A, B and C by hand in `eval/questions_v1_draft.csv` (rules in `eval/QUESTIONS.md`), check them with `src/check_questions.py`, and freeze them as `eval/questions_v1.csv`.
-2. M1: run the v0 baseline on set A and report execution accuracy per category.
+1. Run the v0 baseline on `eval/questions_v1.csv`: execution accuracy per category on set A, refusals on B, the share of C not answered, asking back on D.

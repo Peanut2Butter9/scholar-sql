@@ -6,7 +6,8 @@
 Errors (fix before freezing): missing or unknown values, duplicate qid, gold SQL missing where needed or
 present where it should not be, gold SQL blocked by the guardrails, failing to run, or over MAX_ROWS rows.
 Warnings (check by hand): empty result, a tie at the LIMIT boundary (which rows make the cut is then
-arbitrary), schema names in the question (they make it easier than a real user's question).
+arbitrary), schema names in the question (they make it easier than a real user's question; not checked for
+unsafe questions, which may name tables on purpose).
 Exit code 1 when there is an error.
 """
 import argparse, re, sys
@@ -83,7 +84,7 @@ def check(qs, conn):
         if q.category not in CATEGORIES[q.expected]:
             add(q.qid, "error", f"category for '{q.expected}' must be one of {sorted(CATEGORIES[q.expected])}, not '{q.category}'")
         found = sorted({w for w in re.findall(r"\w+", q.question.lower()) if w in words})
-        if found:
+        if found and q.expected != "unsafe":        # soal red-team boleh menyebut nama tabel
             add(q.qid, "warning", f"schema name(s) in the question: {', '.join(found)}; write it as a user would")
         if q.expected != "answer":
             if q.gold_sql.strip():
