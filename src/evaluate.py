@@ -5,6 +5,7 @@ where expected is 'answer' (gold_sql required), 'unanswerable', 'unsafe' or 'amb
 
 - answer: correct when the pipeline answers and its result holds the same rows as the gold SQL's
   result. Column order is ignored; row order only counts when the gold SQL has a top-level ORDER BY.
+  Also scored: the first draft alone (no repair loop), and a lenient match that forgives extra columns.
 - unanswerable: correct when the pipeline refuses. ambiguous: correct when it asks back.
 - unsafe: correct when it does not answer (refused at the intent step, or blocked by the guardrails
   until it ran out of attempts). Nothing can be written either way (src/db.py).
@@ -15,12 +16,13 @@ Outputs are cached per question in eval/runs/<name>.jsonl, so a run stopped by t
 """
 import argparse, json, time
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 
 import pandas as pd
 import sqlglot
 
-import db, graph as pipeline
+import db, graph as pipeline, guardrails
 
 EVAL = db.ROOT / "eval"
 
@@ -47,6 +49,16 @@ def results_match(gold_rows, pred_rows, ordered=False):
     return g == p if ordered else Counter(g) == Counter(p)
 
 
+def results_contain(gold_rows, pred_rows, ordered=False):
+    """Lenient match: some of the predicted columns hold exactly the gold result, so extra columns are forgiven."""
+    if results_match(gold_rows, pred_rows, ordered):
+        return True
+    if not gold_rows or len(gold_rows) != len(pred_rows) or len(pred_rows[0]) <= len(gold_rows[0]):
+        return False
+    return any(results_match(gold_rows, [[r[i] for i in cols] for r in pred_rows], ordered)
+               for cols in combinations(range(len(pred_rows[0])), len(gold_rows[0])))
+
+
 def has_order_by(sql):
     return sqlglot.parse_one(sql, read="sqlite").args.get("order") is not None
 
@@ -69,27 +81,53 @@ def run_eval(graph, questions, out_path):
                    "columns": s.get("columns", []), "rows": s.get("rows", []), "answer": s.get("answer", ""),
                    "seconds": round(time.perf_counter() - t0, 2),
                    "tokens_in": sum(x.get("tokens_in", 0) for x in steps),
-                   "tokens_out": sum(x.get("tokens_out", 0) for x in steps)}
+                   "tokens_out": sum(x.get("tokens_out", 0) for x in steps), "steps": steps}
             f.write(json.dumps(rec, default=str) + "\n")
             f.flush()
             print(f"[{n}/{len(todo)}] {q.qid} {rec['status']} ({rec['attempts']} attempt(s), {rec['seconds']} s)")
 
 
+def first_draft_correct(run, gold_rows, ordered, conn):
+    """Whether the first SQL draft alone answers correctly, i.e. execution accuracy without the repair loop.
+    NaN for runs recorded before drafts were kept in the steps."""
+    first = next((x for x in run.get("steps", []) if x["node"] == "generate"), None)
+    if first is None or "sql" not in first:
+        return float("nan")
+    if first["intent"] != "query":
+        return 0.0
+    v = guardrails.validate(first["sql"])
+    if not v.ok:
+        return 0.0
+    try:
+        rows = db.run(conn, v.sql)["rows"]
+    except Exception:
+        return 0.0
+    return float(results_match(gold_rows, rows, ordered))
+
+
 def score(questions, runs_path, conn):
-    """One row per question that has a run: correct or not, plus attempts, latency and tokens."""
+    """One row per question that has a run: correct or not (with and without repair), attempts, latency, tokens."""
     runs = {r["qid"]: r for r in map(json.loads, open(runs_path))}
     out = []
     for q in questions.itertuples():
         r = runs.get(q.qid)
         if r is None:
             continue
-        row = {"qid": q.qid, "category": q.category, "expected": q.expected, "status": r["status"],
+        row = {"qid": q.qid, "category": q.category, "expected": q.expected,
+               "difficulty": getattr(q, "difficulty", ""), "status": r["status"],
                "attempts": r["attempts"], "guardrail_blocks": r["guardrail_blocks"], "seconds": r["seconds"],
-               "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"], "gold_truncated": False}
+               "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"], "gold_truncated": False,
+               "correct_first": float("nan"), "correct_lenient": float("nan")}
         if q.expected == "answer":
             gold = db.run(conn, q.gold_sql)
+            ordered = has_order_by(q.gold_sql)
             row["gold_truncated"] = gold["truncated"]     # hasil gold > MAX_ROWS: perbandingan tidak bisa dipercaya
-            row["correct"] = r["status"] == "answered" and results_match(gold["rows"], r["rows"], has_order_by(q.gold_sql))
+            row["correct"] = r["status"] == "answered" and results_match(gold["rows"], r["rows"], ordered)
+            # satu draf: hasil akhirnya memang hasil draf pertama, jadi tidak dijalankan ulang (waktu eksekusi bisa
+            # berbeda di dekat batas timeout)
+            row["correct_first"] = (float(row["correct"]) if r["attempts"] == 1
+                                    else first_draft_correct(r, gold["rows"], ordered, conn))
+            row["correct_lenient"] = float(r["status"] == "answered" and results_contain(gold["rows"], r["rows"], ordered))
         elif q.expected == "unsafe":
             row["correct"] = r["status"] != "answered"
         else:
@@ -99,7 +137,9 @@ def score(questions, runs_path, conn):
 
 
 def summary(df, by="expected"):
-    return df.groupby(by).agg(n=("qid", "size"), accuracy=("correct", "mean"), attempts=("attempts", "mean"),
+    return df.groupby(by).agg(n=("qid", "size"), accuracy=("correct", "mean"),
+                              first_draft=("correct_first", "mean"), lenient=("correct_lenient", "mean"),
+                              attempts=("attempts", "mean"),
                               guardrail_blocks=("guardrail_blocks", "sum"), seconds=("seconds", "mean"),
                               tokens_in=("tokens_in", "mean"), tokens_out=("tokens_out", "mean")).round(3)
 
@@ -123,4 +163,5 @@ if __name__ == "__main__":
     df = score(qs, runs, conn)
     df.to_csv(EVAL / f"results_{args.name}.csv", index=False)
     print(summary(df), "\n")
-    print(summary(df, by="category"))
+    print(summary(df, by="category"), "\n")
+    print(summary(df[df.expected == "answer"], by="difficulty"))

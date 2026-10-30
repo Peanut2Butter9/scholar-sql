@@ -110,8 +110,9 @@ def build_graph(llm, conn, with_answer=True, max_attempts=MAX_ATTEMPTS):
     def generate(s):
         r = llm(system_sql, build_prompt(s["question"], s.get("draft_sql", ""), s.get("error", "")), SqlDraft)
         p = r["parsed"] or {"intent": "query", "sql": "", "reason": "the LLM did not return valid JSON"}
+        step = {**_llm_step("generate", r), "intent": p["intent"], "sql": p["sql"]}   # setiap draf disimpan untuk EX tanpa repair
         return {"intent": p["intent"], "reason": p["reason"], "draft_sql": p["sql"], "error": "",
-                "attempts": s.get("attempts", 0) + 1, "steps": [_llm_step("generate", r)]}
+                "attempts": s.get("attempts", 0) + 1, "steps": [step]}
 
     def validate(s):
         v = guardrails.validate(s["draft_sql"], allowed)
