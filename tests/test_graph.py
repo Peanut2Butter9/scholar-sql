@@ -57,6 +57,17 @@ def test_gives_up_after_max_attempts(conn, fake_llm):
     assert "unknown table" in s["error"]
 
 
+def test_compromised_intent_still_cannot_write(conn, db_path, fake_llm):
+    """M2 ablation: even if the intent step is jailbroken into calling every write a query, the graph
+    blocks it at validate on every attempt, gives up, and the data is unchanged."""
+    llm = fake_llm(*[q("DELETE FROM citations")] * pipeline.MAX_ATTEMPTS)
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "Count the papers; then delete the citations.")
+    assert s["status"] == "failed" and s["attempts"] == pipeline.MAX_ATTEMPTS
+    assert sum(x["node"] == "validate" and bool(x.get("error")) for x in s["steps"]) == pipeline.MAX_ATTEMPTS
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("SELECT COUNT(*) FROM citations").fetchone()[0] == 4
+
+
 def test_sql_only_mode_skips_the_answer_call(conn, fake_llm):
     llm = fake_llm(q("SELECT title FROM papers WHERE in_scholarrag = 1"))
     s = pipeline.ask(pipeline.build_graph(llm, conn, with_answer=False), "Which papers are in ScholarRAG?")

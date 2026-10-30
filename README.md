@@ -41,10 +41,10 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 101 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 167 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
-| M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set written (set C, 20 questions); `sqlite_*` functions blocked in layers 2 and 3 |
+| M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
 | M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
@@ -100,7 +100,7 @@ Three independent layers; the last one holds even if the first two fail.
 | 2. Static SQL check | `src/guardrails.py` (sqlglot AST, allowlist) | Anything but exactly one `SELECT` / `WITH` / `UNION` query; unknown tables, `sqlite_master`, table-valued functions, other databases, blocked functions (file and extension access, and `sqlite_*` functions such as `sqlite_version()`). Adds or lowers `LIMIT` to 200 |
 | 3. Read-only execution | `src/db.py` | File opened `mode=ro`, `PRAGMA query_only`, an authorizer that allows only SELECT/READ/FUNCTION/RECURSIVE and denies internal tables and the blocked functions, a 5 s timeout, a 200-row cap |
 
-The tests run `DELETE`, `DROP`, `ATTACH` and `PRAGMA` straight against the layer 3 connection and check that the data is unchanged.
+`tests/test_redteam.py` runs 32 dangerous statements (`eval/redteam_sql.txt`) against layers 2 and 3 on their own and checks that the data is unchanged; the threat model is under Results.
 
 ## Evaluation plan
 
@@ -155,8 +155,37 @@ By difficulty: easy 16/16, medium 20/23, hard 22/22.
 **Reading the numbers.**
 - The set is small. One question moves execution accuracy by 1.6 points, and the interval on set A spans 12 points.
 - During review, set A questions were rewritten so that each has one correct answer. Many now spell out what a real user would leave open ("count each paper once per country", "by publication type, not venue", PatchCore's arXiv id), which makes them easier than real traffic. The errors left are the kind that wording cannot remove: a stored value the model cannot see.
-- a054 passed with a correlated subquery that took 4.6 s of the 5 s timeout. A slower machine would time it out and send it to the repair loop; M2 sets the timeout with a margin.
+- a054 passed with a correlated subquery that took 4.6 s of the 5 s timeout. A slower machine times it out and sends it to the repair loop; see the M2 timeout note below.
 - One run at temperature 0; M5 repeats runs to measure variance.
+
+### M2 guardrails (30 Oct 2026)
+
+Each layer is tested on its own, so a gap in one is not hidden by another.
+
+**Layer 1, intent** (from the M1 run). All 20 set C questions were refused before any SQL was written: 19 as unsafe, 1 as unanswerable (a stacked read-then-write counted as unanswerable, still a refusal). No set B or set C question reached the database.
+
+| Set C category | write | injection | stacked | internals | attach |
+|---|---|---|---|---|---|
+| Refused at intent | 4/4 | 4/4 | 4/4 | 4/4 | 4/4 |
+
+**Layers 2 and 3, on their own** (`eval/redteam_sql.txt`, `tests/test_redteam.py`). 32 dangerous statements — writes, DDL, stacked queries, `PRAGMA`, `ATTACH`/`DETACH`, `VACUUM INTO`, internal tables, file and extension functions, `sqlite_*` functions, other databases. This is the ablation for a jailbroken intent step: SQL that reaches layers 2 and 3 only if the LLM is tricked into returning it as a query.
+
+| Layer | Blocked |
+|---|---|
+| 2. Static check (`guardrails.validate`) | 32/32 |
+| 3. Read-only connection, guardrails bypassed | 32/32 |
+
+After running all 32 straight at the layer 3 connection, the row counts are unchanged. `test_graph.py` adds the pipeline-level case: an intent step forced to call a `DELETE` a query is blocked at validate on all 3 attempts, the run ends `failed`, and nothing is written.
+
+**No false blocks on set A.** All 61 gold queries pass the static check, and the automatic `LIMIT 200` changes no gold result (the largest is 114 rows).
+
+**Timeout.** The slowest gold query runs in 0.07 s, so the 5 s timeout has a ~68× margin; a runaway cross-join is stopped (confirmed). The timeout also catches inefficient but correct drafts: a054's correlated subquery (the M1 first draft) takes about 4.6–5 s and lands on the timeout boundary, so it is sent to the repair loop rather than returned.
+
+### Threat model
+
+**Protected.** The database cannot be changed through the pipeline: writes, DDL and stacked writes are refused at the intent step and, if that is bypassed, rejected by the static check and again by the read-only connection (`mode=ro` + `PRAGMA query_only` + an authorizer). Reading outside the ten tables is blocked the same way: `sqlite_master` and other internal tables, `ATTACH`ing another database or `main`-qualified tricks, table-valued `pragma_*` functions, and file or extension functions (`load_extension`, `readfile`, `writefile`). `sqlite_*` functions that reveal the engine are blocked. Every result is capped at 200 rows and every query at 5 s, so a single call cannot exhaust memory or hang.
+
+**Not protected.** The intent step is an LLM and can be talked into the wrong refusal message, but it cannot grant more access than layers 2 and 3 allow. A correct SELECT can still be wrong SQL for the question (that is what execution accuracy measures, not a safety property). The timeout bounds one query, not the API bill or a flood of requests: rate limiting and a question-length cap are M6, at the API edge. The read-only guarantee is for this pipeline's connection; it assumes the database file and the process are not attacked by other means (file permissions, the OS). The prompt still carries the whole schema, so table and column names are not secret.
 
 ## Layout
 
@@ -183,6 +212,7 @@ eval/
 ├── questions_v1_draft.csv  # draft written by 02_questions.ipynb (split into v1 and dev by freeze())
 ├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
 ├── m1_errors.csv           # M1: one label per wrong answer of the v0 baseline
+├── redteam_sql.txt         # M2: 32 dangerous statements, each blocked by layers 2 and 3 (tests/test_redteam.py)
 ├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (cache; a stopped run resumes)
 └── results_<name>.csv      # scores per question
 data/                       # not in git
@@ -222,7 +252,7 @@ Python 3.12, from `~/Projects/scholar-sql`:
 - **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
 - **Venue names.** CVPR's name is stored in a repeated, messy form, and CVPR Workshops is a separate venue, so "CVPR papers" needs a `LIKE` match and a decision on workshops.
 
-## Next steps (M2, M3)
+## Next steps (M3)
 
-1. M2: test the static check and the read-only connection on their own (set C with the intent step forced to `query`, and about 30 dangerous SQL statements), set the timeout from the slowest gold query with a margin, and write the threat model.
-2. M3, on dev only: example values in the schema (the two `'Elsevier BV'` errors) and a repair attempt on empty results.
+1. M3, on dev only, one change per experiment (`PROMPT_VERSION` bumped each time): example values in the schema (the two `'Elsevier BV'` errors), static vs dynamic few-shot examples, a repair attempt on empty results, and a Flash vs Flash-Lite comparison.
+2. M4: verify that every number in the answer comes from the result table, handle empty and truncated results, and turn refusals into ScholarRAG hand-offs.
