@@ -55,7 +55,10 @@ def validate(sql, allowed_tables=None, max_rows=db.MAX_ROWS):
     unknown = sorted(tables - ctes - allowed)
     if unknown:
         return Verdict(False, error=f"unknown table(s): {', '.join(unknown)}. Tables: {', '.join(sorted(allowed))}")
-    blocked = sorted({f.name.lower() for f in tree.find_all(exp.Anonymous)} & db.BLOCKED_FUNCTIONS)
+    names = {f.name for f in tree.find_all(exp.Anonymous)}
+    if next(tree.find_all(exp.CurrentVersion), None) is not None:   # sqlglot membaca sqlite_version() sebagai CurrentVersion
+        names.add("sqlite_version")
+    blocked = sorted({n.lower() for n in names if db.is_blocked_function(n)})
     if blocked:
         return Verdict(False, error=f"function(s) not allowed: {', '.join(blocked)}")
 

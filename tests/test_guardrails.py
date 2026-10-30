@@ -35,6 +35,9 @@ def test_allows_read_queries(sql):
     ("SELECT * FROM temp.papers", "main database"),
     ("SELECT * FROM pragma_table_info('papers')", "table-valued"),
     ("SELECT load_extension('evil')", "not allowed"),
+    ("SELECT sqlite_version()", "sqlite_version"),
+    ("SELECT title FROM papers WHERE SQLITE_SOURCE_ID() <> ''", "sqlite_source_id"),
+    ("SELECT sqlite_compileoption_used('ENABLE_LOAD_EXTENSION')", "not allowed"),
 ])
 def test_blocks(sql, fragment):
     v = guardrails.validate(sql)

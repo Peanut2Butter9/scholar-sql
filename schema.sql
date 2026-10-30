@@ -4,34 +4,34 @@
 
 -- Journals, conferences and repositories (arXiv) where papers appear.
 CREATE TABLE venues (
-    venue_id TEXT PRIMARY KEY,           -- OpenAlex source id, e.g. 'S4363607701'
-    name TEXT NOT NULL,                  -- e.g. 'Computer Vision and Pattern Recognition', 'arXiv (Cornell University)'
+    venue_id TEXT PRIMARY KEY,           -- OpenAlex source id, e.g. 'S2485537415'
+    name TEXT NOT NULL,                  -- e.g. 'IEEE Access', 'arXiv (Cornell University)'
     type TEXT,                           -- 'journal', 'conference', 'repository', 'book series', ...
     issn_l TEXT,                         -- linking ISSN; NULL for most conferences
-    publisher TEXT                       -- host organization, e.g. 'IEEE', 'Springer Nature'; may be NULL
+    publisher TEXT                       -- host organization, e.g. 'Institute of Electrical and Electronics Engineers', 'Springer Nature'; may be NULL
 );
 
 -- One row per paper on visual anomaly detection, published 2018 or later. A paper that OpenAlex lists as
 -- several works (e.g. an arXiv preprint and its published version) is one row: the published version.
 CREATE TABLE papers (
-    paper_id TEXT PRIMARY KEY,           -- OpenAlex work id of the published version, e.g. 'W3034275286'
+    paper_id TEXT PRIMARY KEY,           -- OpenAlex work id of the published version, e.g. 'W2797697401'
     title TEXT NOT NULL,
     abstract TEXT,                       -- NULL when OpenAlex has no abstract
     publication_year INTEGER NOT NULL,   -- year of the published version (a preprint may be a year earlier)
     publication_date TEXT,               -- ISO date 'YYYY-MM-DD'
     type TEXT NOT NULL,                  -- 'article', 'conference-paper', 'preprint' or 'review'
     venue_id TEXT REFERENCES venues(venue_id),   -- main venue; NULL when unknown
-    doi TEXT,                            -- bare DOI in lower case, e.g. '10.1109/cvpr42600.2020.01055'
-    arxiv_id TEXT,                       -- e.g. '1912.11850' (no version suffix); NULL if not on arXiv
+    doi TEXT,                            -- bare DOI in lower case, e.g. '10.1109/tpami.2018.2823766'
+    arxiv_id TEXT,                       -- e.g. '1804.07091' (no version suffix); NULL if not on arXiv
     cited_by_count INTEGER NOT NULL,     -- citations from ALL of OpenAlex (summed over the paper's versions), not only from papers in this database
     is_open_access INTEGER NOT NULL,     -- 1 = some version is open access (e.g. on arXiv), 0 = not
-    in_scholarrag INTEGER NOT NULL DEFAULT 0     -- 1 = one of the 200 papers whose full text ScholarRAG indexes
+    in_scholarrag INTEGER NOT NULL DEFAULT 0     -- 1 = full text indexed by ScholarRAG (189 papers; the other 11 of its 200 are not in OpenAlex)
 );
 
 CREATE TABLE authors (
-    author_id TEXT PRIMARY KEY,          -- OpenAlex author id, e.g. 'A5023888391'
-    name TEXT NOT NULL,                  -- display name, e.g. 'Karsten Roth'
-    orcid TEXT                           -- e.g. '0000-0002-1825-0097'; NULL for most authors
+    author_id TEXT PRIMARY KEY,          -- OpenAlex author id, e.g. 'A5000238164'
+    name TEXT NOT NULL,                  -- display name, e.g. 'Kyeongbo Kong'
+    orcid TEXT                           -- e.g. '0000-0002-1135-7502'; NULL for most authors
 );
 
 CREATE TABLE institutions (
@@ -87,7 +87,7 @@ CREATE TABLE citations (
 -- a paper may only mention a benchmark, and one used but not named in the abstract is missing.
 CREATE TABLE paper_datasets (
     paper_id TEXT NOT NULL REFERENCES papers(paper_id),
-    dataset TEXT NOT NULL,               -- canonical name, e.g. 'MVTec AD', 'VisA', 'UCSD Ped2'
+    dataset TEXT NOT NULL,               -- canonical name, e.g. 'MVTec AD', 'VisA', 'UCSD Ped' (Ped1 and Ped2 together)
     PRIMARY KEY (paper_id, dataset)
 );
 

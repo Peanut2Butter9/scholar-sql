@@ -44,12 +44,18 @@ def create(path=BUILD_PATH):
     return conn
 
 
+def is_blocked_function(name):
+    """Functions that reach files or extensions, and sqlite_* functions that reveal the engine (version, build options)."""
+    name = name.lower()
+    return name in BLOCKED_FUNCTIONS or name.startswith("sqlite_")
+
+
 def _authorizer(action, arg1, arg2, db_name, trigger):
     if action not in _READ_ACTIONS:
         return sqlite3.SQLITE_DENY
     if action == sqlite3.SQLITE_READ and arg1 and arg1.startswith("sqlite_"):   # sqlite_master dan tabel internal lain
         return sqlite3.SQLITE_DENY
-    if action == sqlite3.SQLITE_FUNCTION and arg2 and arg2.lower() in BLOCKED_FUNCTIONS:
+    if action == sqlite3.SQLITE_FUNCTION and arg2 and is_blocked_function(arg2):
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 

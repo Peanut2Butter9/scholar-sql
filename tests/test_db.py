@@ -33,6 +33,8 @@ def test_row_cap(conn):
     "PRAGMA query_only = OFF",
     "ATTACH DATABASE ':memory:' AS m",
     "SELECT * FROM sqlite_master",
+    "SELECT sqlite_version()",
+    "SELECT sqlite_compileoption_get(0)",
 ])
 def test_writes_and_internals_denied(conn, db_path, sql):
     with pytest.raises(sqlite3.DatabaseError):
