@@ -53,6 +53,10 @@ EXERCISES = [
      "hint": "JOIN venues v ON v.venue_id = p.venue_id, filter v.type = 'journal', GROUP BY venue, ORDER BY jumlah DESC, v.name.",
      "sql": "SELECT v.name, COUNT(*) AS n FROM papers p JOIN venues v ON v.venue_id = p.venue_id "
             "WHERE v.type = 'journal' GROUP BY v.venue_id ORDER BY n DESC, v.name LIMIT 5"},
+    {"level": 3, "question": "How many papers appeared in each type of venue (journal, conference, repository, ...)? Show the venue type and the number of papers, most first. Leave out papers with no known venue.",
+     "hint": "Jenis venue ada di venues.type: JOIN venues, lalu GROUP BY jenisnya. JOIN biasa sudah membuang paper yang venue_id-nya NULL.",
+     "sql": "SELECT v.type, COUNT(*) AS n FROM papers p JOIN venues v ON v.venue_id = p.venue_id "
+            "GROUP BY v.type ORDER BY n DESC, v.type"},
     {"level": 3, "question": "Which 5 benchmark datasets are named most often in papers published in 2025? Show the dataset and the number of papers, most first (then by dataset).",
      "hint": "Tahun ada di papers, dataset ada di paper_datasets: sambungkan lewat paper_id.",
      "sql": "SELECT d.dataset, COUNT(*) AS n FROM paper_datasets d JOIN papers p ON p.paper_id = d.paper_id "
