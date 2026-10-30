@@ -8,6 +8,22 @@ def q(sql, intent="query", reason=""):
     return {"intent": intent, "sql": sql, "reason": reason}
 
 
+def test_prompt_versions(conn):
+    import pytest
+    v0 = pipeline.build_system_sql(conn, "v0")
+    v1 = pipeline.build_system_sql(conn, "v1")
+    assert "CREATE TABLE papers" in v0 and "Stored values for some columns" not in v0
+    assert "Stored values for some columns" in v1 and "'conference-paper'" in v1 and "'MVTec AD'" in v1   # nilai dari snapshot uji
+    with pytest.raises(ValueError):
+        pipeline.build_system_sql(conn, "v9")
+
+
+def test_value_examples_uses_the_prompt(conn, fake_llm):
+    llm = fake_llm(q("SELECT COUNT(*) FROM papers"))
+    pipeline.ask(pipeline.build_graph(llm, conn, with_answer=False, prompt_version="v1"), "How many papers?")
+    assert "Stored values for some columns" in llm.calls[0]["system"]
+
+
 def test_answers(conn, fake_llm):
     llm = fake_llm(q("SELECT COUNT(*) AS n FROM papers"), {"answer": "The database holds 4 papers."})
     s = pipeline.ask(pipeline.build_graph(llm, conn), "How many papers are there?")

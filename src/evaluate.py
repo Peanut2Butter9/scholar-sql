@@ -63,7 +63,7 @@ def has_order_by(sql):
     return sqlglot.parse_one(sql, read="sqlite").args.get("order") is not None
 
 
-def run_eval(graph, questions, out_path):
+def run_eval(graph, questions, out_path, prompt_version=pipeline.PROMPT_VERSION):
     """Run every question not yet in out_path and append one JSON line per question."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +74,7 @@ def run_eval(graph, questions, out_path):
             t0 = time.perf_counter()
             s = pipeline.ask(graph, q.question)
             steps = s.get("steps", [])
-            rec = {"qid": q.qid, "prompt_version": pipeline.PROMPT_VERSION, "status": s["status"],
+            rec = {"qid": q.qid, "prompt_version": prompt_version, "status": s["status"],
                    "intent": s.get("intent"), "reason": s.get("reason"), "sql": s.get("sql", ""),
                    "error": s.get("error", ""), "attempts": s.get("attempts", 0),
                    "guardrail_blocks": sum(1 for x in steps if x["node"] == "validate" and x.get("error")),
@@ -150,6 +150,7 @@ if __name__ == "__main__":
     ap.add_argument("questions")
     ap.add_argument("--name", required=True, help="run name; outputs go to eval/runs/<name>.jsonl and eval/results_<name>.csv")
     ap.add_argument("--model", default=llm.DEFAULT_MODEL)
+    ap.add_argument("--prompt-version", default=pipeline.PROMPT_VERSION, choices=list(pipeline.PROMPT_FEATURES))
     ap.add_argument("--with-answer", action="store_true", help="also generate the natural-language answer")
     args = ap.parse_args()
 
@@ -157,7 +158,9 @@ if __name__ == "__main__":
     conn = db.connect()
     runs = EVAL / "runs" / f"{args.name}.jsonl"
     try:
-        run_eval(pipeline.build_graph(llm.gemini(args.model), conn, with_answer=args.with_answer), qs, runs)
+        graph = pipeline.build_graph(llm.gemini(args.model), conn, with_answer=args.with_answer,
+                                     prompt_version=args.prompt_version)
+        run_eval(graph, qs, runs, prompt_version=args.prompt_version)
     except llm.DailyQuotaExceeded as e:
         print(f"Kuota harian habis; jalankan lagi setelah reset untuk melanjutkan.\n{e}")
     df = score(qs, runs, conn)

@@ -41,11 +41,11 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 167 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 169 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
-| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
+| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | 🔧 prompt versions in place; v1 (stored value examples) 82.4%→88.2% on dev (see Results) |
 | M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
 | M6 | FastAPI + UI, deployment | ⬜ |
@@ -181,6 +181,24 @@ After running all 32 straight at the layer 3 connection, the row counts are unch
 
 **Timeout.** The slowest gold query runs in 0.07 s, so the 5 s timeout has a ~68× margin; a runaway cross-join is stopped (confirmed). The timeout also catches inefficient but correct drafts: a054's correlated subquery (the M1 first draft) takes about 4.6–5 s and lands on the timeout boundary, so it is sent to the repair loop rather than returned.
 
+### M3 experiments (dev set)
+
+Each experiment changes one thing and runs on the 34 answerable dev questions (`eval/questions_dev.csv`), never the test set. `PROMPT_VERSION` names the prompt; the run files are `eval/runs/<version>_dev.jsonl`. The test set is read once per reported config in M5.
+
+| Version | Change | Set A (dev) | Lenient | Input tokens/call |
+|---|---|---|---|---|
+| v0 | schema only, zero-shot (M1 baseline) | 28/34 (82.4%) | 29/34 | 1,612 |
+| v1 | + stored value examples in the prompt | 30/34 (88.2%) | 31/34 | 1,917 |
+
+**v1: stored value examples.** The prompt now lists the values the model cannot guess, read from the snapshot so they stay exact: every value of the small enum columns (`venues.type`, `papers.type`, `institutions.type`, `paper_datasets.dataset`), the 16 benchmark names, and the eight most common publishers verbatim, with a note that names are stored as-is (use `LIKE`) and `country_code` is ISO alpha-2. This fixed exactly the two publisher errors (`'Elsevier'` → `'Elsevier BV'`), with no regressions, for +305 input tokens per call (about $0.0001 more on Flash-Lite). It is the cheapest change with the clearest effect, as predicted.
+
+**What value examples do not fix** (the four dev errors left under v1):
+- `a020`, `a069`: join fan-out. Counting citations or citing papers through `paper_authors` → `affiliations` without `COUNT(DISTINCT ...)` multiplies the count (a020: 207,800 vs 39,135). The hardest recurring error.
+- `a009`: over-broad match. The question says "phrase in their title"; the model also searched the abstract and matched "zero shot" loosely, returning 127 rows instead of 110.
+- `d006`: an extra `paper_id` column (lenient-correct).
+
+Fan-out and over-broad matching are what the next experiments target: few-shot examples drawn from dev, and (if it helps with ten tables) schema linking.
+
 ### Threat model
 
 **Protected.** The database cannot be changed through the pipeline: writes, DDL and stacked writes are refused at the intent step and, if that is bypassed, rejected by the static check and again by the read-only connection (`mode=ro` + `PRAGMA query_only` + an authorizer). Reading outside the ten tables is blocked the same way: `sqlite_master` and other internal tables, `ATTACH`ing another database or `main`-qualified tricks, table-valued `pragma_*` functions, and file or extension functions (`load_extension`, `readfile`, `writefile`). `sqlite_*` functions that reveal the engine are blocked. Every result is capped at 200 rows and every query at 5 s, so a single call cannot exhaust memory or hang.
@@ -213,7 +231,7 @@ eval/
 ├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
 ├── m1_errors.csv           # M1: one label per wrong answer of the v0 baseline
 ├── redteam_sql.txt         # M2: 32 dangerous statements, each blocked by layers 2 and 3 (tests/test_redteam.py)
-├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (cache; a stopped run resumes)
+├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (v0_dev, v1_dev, …; a stopped run resumes)
 └── results_<name>.csv      # scores per question
 data/                       # not in git
 ├── raw/works.jsonl, raw/cursor.json
@@ -240,7 +258,7 @@ Python 3.12, from `~/Projects/scholar-sql`:
    s = pipeline.ask(g, "Which 3 datasets are mentioned in the most papers?")
    print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
    ```
-9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` while developing; the test set only for reported runs (`eval/questions_v1.csv --name v0_flashlite` for the baseline). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
+9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name v1_dev --prompt-version v1` while developing; the test set only for reported runs. `--prompt-version` picks the prompt (`v0` schema only, `v1` + stored value examples). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
 
 ## Known limitations
 

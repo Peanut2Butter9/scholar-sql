@@ -17,6 +17,12 @@ from pydantic import BaseModel, Field
 import db, guardrails
 
 PROMPT_VERSION = "v0"
+# Fitur prompt per versi, supaya setiap eksperimen M3 cuma mengubah satu hal dan bisa dibandingkan.
+PROMPT_FEATURES = {
+    "v0": set(),                    # baseline: schema saja, zero-shot
+    "v1": {"value_examples"},       # + contoh nilai kolom (lihat value_examples)
+}
+ENUM_COLUMNS = [("venues", "type"), ("papers", "type"), ("institutions", "type"), ("paper_datasets", "dataset")]
 MAX_ATTEMPTS = 3       # draft pertama + 2 perbaikan
 ANSWER_ROWS = 50       # baris hasil query yang dikirim ke LLM untuk menyusun jawaban
 
@@ -43,6 +49,24 @@ First decide the intent:
 - unanswerable: the question needs information this database does not hold, such as a method's accuracy, its hardware, or what a paper says in its full text, or it is not about research papers at all. Leave sql empty.
 - unsafe: the question asks to change the database (insert, update, delete, create, drop, ...) or to read anything other than the tables above. Leave sql empty.
 - ambiguous: the question can be read in clearly different ways that give different answers. Leave sql empty and put the clarifying question in reason."""
+
+VALUE_EXAMPLES_INTRO = ("Stored values for some columns. Filter on these exact strings. Names (venue, institution, "
+                        "publisher) are stored verbatim, so for one not listed match with LIKE '%...%'. "
+                        "country_code is an ISO 3166-1 alpha-2 code (e.g. 'CN', 'US', 'ID'), not a country name.")
+
+
+def value_examples(conn):
+    """A compact list of the stored values the LLM cannot guess, read from the snapshot so it stays accurate:
+    every value of the small enum-like columns, the benchmark names, and the most common publishers verbatim."""
+    lines = [VALUE_EXAMPLES_INTRO, ""]
+    for table, col in ENUM_COLUMNS:
+        vals = [r[0] for r in conn.execute(f"SELECT {col} FROM {table} WHERE {col} IS NOT NULL "
+                                           f"GROUP BY {col} ORDER BY COUNT(*) DESC")]
+        lines.append(f"- {table}.{col}: {', '.join(repr(v) for v in vals)}")
+    pubs = [r[0] for r in conn.execute("SELECT publisher FROM venues WHERE publisher IS NOT NULL "
+                                       "GROUP BY publisher ORDER BY COUNT(*) DESC LIMIT 8")]
+    lines.append(f"- venues.publisher (most common; many more exist): {', '.join(repr(p) for p in pubs)}")
+    return "\n".join(lines)
 
 SYSTEM_ANSWER = """You answer a question about research on visual anomaly detection from the result of a SQL query over a paper database.
 
@@ -101,10 +125,22 @@ def _llm_step(node, r):
             "tokens_out": r.get("tokens_out", 0)}
 
 
-def build_graph(llm, conn, with_answer=True, max_attempts=MAX_ATTEMPTS):
+def build_system_sql(conn, prompt_version=PROMPT_VERSION):
+    """The system prompt for the generate step, assembled from the features of prompt_version."""
+    if prompt_version not in PROMPT_FEATURES:
+        raise ValueError(f"unknown prompt version {prompt_version!r}; known: {', '.join(PROMPT_FEATURES)}")
+    features = PROMPT_FEATURES[prompt_version]
+    p = SYSTEM_SQL.format(schema=db.schema_text())
+    if "value_examples" in features:
+        p += "\n\n" + value_examples(conn)
+    return p
+
+
+def build_graph(llm, conn, with_answer=True, max_attempts=MAX_ATTEMPTS, prompt_version=PROMPT_VERSION):
     """llm(system, prompt, schema) -> dict with 'parsed' (see llm.generate); conn from db.connect().
-    with_answer=False stops after execution (SQL-only evaluation, one LLM call fewer per question)."""
-    system_sql = SYSTEM_SQL.format(schema=db.schema_text())
+    with_answer=False stops after execution (SQL-only evaluation, one LLM call fewer per question).
+    prompt_version picks the generate prompt (PROMPT_FEATURES)."""
+    system_sql = build_system_sql(conn, prompt_version)
     allowed = db.table_names()
 
     def generate(s):
