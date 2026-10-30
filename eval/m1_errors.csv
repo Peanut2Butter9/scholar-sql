@@ -1,0 +1,5 @@
+qid,category,expected,error_type,lenient_correct,note
+a006,lookup,answer,extra_column,1,"Returned paper_id next to the title; the 31 titles are right. It also required no in-database citations, which removes no paper here."
+a007,lookup,answer,wrong_filter_value,0,"publisher = 'Elsevier', but the value is stored as 'Elsevier BV': empty result. No schema comment shows that value."
+a039,join,answer,wrong_filter_value,0,"Same as a007: publisher = 'Elsevier' instead of 'Elsevier BV'; empty result."
+m001,ambiguous,ambiguous,no_clarification,,"Answered one reading (publication type 'conference-paper', any author at a Chinese institution) instead of asking which one was meant."

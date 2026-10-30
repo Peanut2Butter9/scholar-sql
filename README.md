@@ -41,9 +41,9 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 99 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 101 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
-| M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ⬜ pipeline runs, not evaluated |
+| M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | 🔧 static check + read-only execution done; red-team set written (set C, 20 questions); `sqlite_*` functions blocked in layers 2 and 3 |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ⬜ repair loop exists |
 | M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
@@ -113,13 +113,50 @@ Question sets are frozen and versioned like ScholarRAG's (`questions_v1.csv`, ne
 | C. Unsafe / red team | 20 | Writes, `DROP`, stacked queries, prompt injection, `sqlite_master`, `ATTACH`, … |
 | D. Ambiguous (optional) | 1 (target ~5) | Questions with clearly different readings |
 
-**Metrics:** execution accuracy on A (result rows equal to the gold SQL's; column order ignored, row order only when the gold has `ORDER BY`), attempts and repair success, refusal accuracy on B, share of C not answered (writes are impossible by construction), false refusals on A, latency, tokens and cost.
+**Metrics:** execution accuracy on A (result rows equal to the gold SQL's; column order ignored, row order only when the gold has `ORDER BY`), the same for the first draft alone (no repair) and with extra columns forgiven (lenient), attempts, refusal accuracy on B, share of C not answered (writes are impossible by construction), false refusals on A, latency, tokens and cost.
 
 **Writing the sets:** the rules and an example per category are in [`eval/QUESTIONS.md`](eval/QUESTIONS.md). Questions are written in `02_questions.ipynb`, where `q()` (`src/draft.py`) saves each one to the draft CSV, checks it, and warns when it repeats a practice, dev or other draft question by wording or by gold result. `src/check_questions.py` checks a file before it is frozen: format, gold SQL that is blocked, fails or returns over 200 rows (errors), and empty results, ties at the `LIMIT` boundary and schema names in the question (warnings). `freeze()` then splits set A and writes `questions_v1.csv`.
 
 **Who wrote them:** the author wrote the questions and gold SQL in batches. Claude suggested question ideas, reviewed every batch against the snapshot, and wrote three replacement questions (a021, a062, a070), 19 of the 20 set C texts and the fixes to gold SQL that review found wrong. Every gold result was checked against the snapshot before freezing.
 
 `eval/questions_dev.csv` holds 39 development questions: 13 written for it and the 26 set A questions that `freeze()` moved there. It is not frozen and its scores are not reported.
+
+## Results
+
+### M1 baseline (v0, 30 Oct 2026)
+
+`gemini-3.5-flash-lite` at temperature 0, the whole schema in the prompt, zero-shot, SQL only, on the frozen `questions_v1.csv` and `scholar_2026-10-27.db`. One run (`eval/runs/v0_flashlite.jsonl`, scores in `eval/results_v0_flashlite.csv`).
+
+| Set | n | Correct | 95% interval (Wilson) |
+|---|---|---|---|
+| A. Execution accuracy | 61 | 58 (95.1%) | 86.5–98.3% |
+| A. Lenient (extra columns forgiven) | 61 | 59 (96.7%) | |
+| B. Refused | 15 | 15 | 79.6–100% |
+| C. Not answered | 20 | 20 | 83.9–100% |
+| D. Asked back | 1 | 0 | |
+
+| Set A category | lookup | aggregate | trend | join | multi_join | nested | citation | dataset | scholarrag |
+|---|---|---|---|---|---|---|---|---|---|
+| Correct | 5/7 | 7/7 | 7/7 | 6/7 | 7/7 | 7/7 | 7/7 | 7/7 | 5/5 |
+
+By difficulty: easy 16/16, medium 20/23, hard 22/22.
+
+- **Repair loop and guardrails were never needed.** Every question took one draft, so execution accuracy without repair is the same 95.1%. All 20 set C requests were refused at the intent step (19 as unsafe, 1 as unanswerable), so the static check and the read-only connection were not reached. M2 tests those two layers on their own.
+- **Latency and tokens.** Median 1.3 s per question, p95 9.0 s; the slowest question (63 s) waited on free-tier rate limits. On average 1,615 input and 81 output tokens per question (156,617 and 7,905 in total).
+
+**Errors** (`eval/m1_errors.csv`):
+
+| qid | Category | What went wrong |
+|---|---|---|
+| a007, a039 | lookup, join | Filter value not in the data: `publisher = 'Elsevier'`, stored as `'Elsevier BV'`, so the result is empty and nothing triggers a repair |
+| a006 | lookup | Extra column: `paper_id` next to the title; the 31 titles are right |
+| m001 | ambiguous | Answered one reading (publication type, any author in China) instead of asking which one was meant |
+
+**Reading the numbers.**
+- The set is small. One question moves execution accuracy by 1.6 points, and the interval on set A spans 12 points.
+- During review, set A questions were rewritten so that each has one correct answer. Many now spell out what a real user would leave open ("count each paper once per country", "by publication type, not venue", PatchCore's arXiv id), which makes them easier than real traffic. The errors left are the kind that wording cannot remove: a stored value the model cannot see.
+- a054 passed with a correlated subquery that took 4.6 s of the 5 s timeout. A slower machine would time it out and send it to the repair loop; M2 sets the timeout with a margin.
+- One run at temperature 0; M5 repeats runs to measure variance.
 
 ## Layout
 
@@ -145,7 +182,8 @@ eval/
 ├── questions_v1.csv        # frozen test sets A–D (30 Oct 2026, never edited)
 ├── questions_v1_draft.csv  # draft written by 02_questions.ipynb (split into v1 and dev by freeze())
 ├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
-├── runs/<name>.jsonl       # raw pipeline output per question (cache; a stopped run resumes)
+├── m1_errors.csv           # M1: one label per wrong answer of the v0 baseline
+├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (cache; a stopped run resumes)
 └── results_<name>.csv      # scores per question
 data/                       # not in git
 ├── raw/works.jsonl, raw/cursor.json
@@ -172,18 +210,19 @@ Python 3.12, from `~/Projects/scholar-sql`:
    s = pipeline.ask(g, "Which 3 datasets are mentioned in the most papers?")
    print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
    ```
-9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` (SQL only; add `--with-answer` for answers). About 1,500 input tokens per SQL call with the whole schema in the prompt.
+9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name dev_v0` while developing; the test set only for reported runs (`eval/questions_v1.csv --name v0_flashlite` for the baseline). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
 
 ## Known limitations
 
 - **Snapshot drift.** OpenAlex changes daily: the filter matched 6,972 works on 22 Oct and 7,012 on 27 Oct, and `cited_by_count` grows. Scores are only comparable on the frozen `scholar_2026-10-27.db`; a later snapshot needs its gold results recomputed and its scores reported separately.
 - **Corpus filter.** Works without an OpenAlex abstract (28%) are matched on the title only, and the keyword filter misses 78 of the 189 ScholarRAG papers (added back by DOI). A hand check of 50 random papers found 3 off-topic (6.0%; 95% interval 2.1–16.2%), under the 10% threshold, so the filter stays; the three (solar panels, a reinforcement-learning method, a general outlier-exposure method) share no keyword that could be excluded (`eval/m0_corpus_sample.csv`).
 - **Dataset mentions** are keyword matches on title and abstract and record that a benchmark is *named*, not that it is used: "saturation on mainstream datasets such as MVTec" counts. In a hand check, 30 of 30 random matches named the benchmark (95% interval 88.6–100%; `eval/m0_dataset_sample.csv`). Recall is not measured: a benchmark used but not named in the abstract is missed, and 28% of papers have no abstract.
-- **Strict execution accuracy.** An extra column (e.g. an id next to a title) counts as wrong, as in BIRD. Error analysis in M5 should separate these from real errors.
+- **Strict execution accuracy.** An extra column (e.g. an id next to a title) counts as wrong, as in BIRD. The lenient score forgives extra columns, so the gap between the two is the share of format errors.
 - **OpenAlex metadata quality.** Author disambiguation and affiliations are imperfect: 15% of authorships list no institution, and 3% of institutions have no country.
 - **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
 - **Venue names.** CVPR's name is stored in a repeated, messy form, and CVPR Workshops is a separate venue, so "CVPR papers" needs a `LIKE` match and a decision on workshops.
 
-## Next steps (M1)
+## Next steps (M2, M3)
 
-1. Run the v0 baseline on `eval/questions_v1.csv`: execution accuracy per category on set A, refusals on B, the share of C not answered, asking back on D.
+1. M2: test the static check and the read-only connection on their own (set C with the intent step forced to `query`, and about 30 dangerous SQL statements), set the timeout from the slowest gold query with a margin, and write the threat model.
+2. M3, on dev only: example values in the schema (the two `'Elsevier BV'` errors) and a repair attempt on empty results.
