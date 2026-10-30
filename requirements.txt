@@ -9,3 +9,4 @@ pytest
 ipykernel
 nbformat
 nbclient
+sentence-transformers   # M3 dynamic few-shot only (bge-small); dev runs use the cached eval/dev_question_emb.npz

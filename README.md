@@ -41,11 +41,11 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 169 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 173 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
-| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | 🔧 prompt versions in place; v1 (stored value examples) 82.4%→88.2% on dev (see Results) |
+| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | 🔧 on dev (26 a0xx): value examples 80.8%→88.5%, dynamic few-shot →92.3% (v3, current best); static few-shot and repair-loop ablation negative (see Results) |
 | M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
 | M6 | FastAPI + UI, deployment | ⬜ |
@@ -183,21 +183,24 @@ After running all 32 straight at the layer 3 connection, the row counts are unch
 
 ### M3 experiments (dev set)
 
-Each experiment changes one thing and runs on the 34 answerable dev questions (`eval/questions_dev.csv`), never the test set. `PROMPT_VERSION` names the prompt; the run files are `eval/runs/<version>_dev.jsonl`. The test set is read once per reported config in M5.
+Each experiment changes one thing against the current best and is measured on the dev set (`eval/questions_dev.csv`), never the test set. Few-shot examples come from the eight hand-written dev questions `d001`–`d008` (one per set A category), so the M3 eval set is the **26 set A questions `freeze()` moved into dev** (`a0xx`), which are disjoint from that example pool. `PROMPT_VERSION` names the prompt; runs are `eval/runs/<version>_dev.jsonl`. The test set is read once per reported config in M5.
 
-| Version | Change | Set A (dev) | Lenient | Input tokens/call |
-|---|---|---|---|---|
-| v0 | schema only, zero-shot (M1 baseline) | 28/34 (82.4%) | 29/34 | 1,612 |
-| v1 | + stored value examples in the prompt | 30/34 (88.2%) | 31/34 | 1,917 |
+| Version | Change (each vs v1) | Set A (26 dev `a0xx`) | Input tokens/call |
+|---|---|---|---|
+| v0 | schema only, zero-shot (M1 baseline) | 21/26 (80.8%) | 1,614 |
+| **v1** | + stored value examples | 23/26 (88.5%) | 1,919 |
+| v2 | v1 + static few-shot (all 8 examples) | 22/26 (84.6%) | 2,407 |
+| **v3** | v1 + dynamic few-shot (3 nearest) | **24/26 (92.3%)** | 2,102 |
 
-**v1: stored value examples.** The prompt now lists the values the model cannot guess, read from the snapshot so they stay exact: every value of the small enum columns (`venues.type`, `papers.type`, `institutions.type`, `paper_datasets.dataset`), the 16 benchmark names, and the eight most common publishers verbatim, with a note that names are stored as-is (use `LIKE`) and `country_code` is ISO alpha-2. This fixed exactly the two publisher errors (`'Elsevier'` → `'Elsevier BV'`), with no regressions, for +305 input tokens per call (about $0.0001 more on Flash-Lite). It is the cheapest change with the clearest effect, as predicted.
+Strict and lenient accuracy were equal on this subset (no extra-column errors among the `a0xx`), and every question took one draft, so the repair loop never fired on dev — the repair-loop ablation is a negative result here.
 
-**What value examples do not fix** (the four dev errors left under v1):
-- `a020`, `a069`: join fan-out. Counting citations or citing papers through `paper_authors` → `affiliations` without `COUNT(DISTINCT ...)` multiplies the count (a020: 207,800 vs 39,135). The hardest recurring error.
-- `a009`: over-broad match. The question says "phrase in their title"; the model also searched the abstract and matched "zero shot" loosely, returning 127 rows instead of 110.
-- `d006`: an extra `paper_id` column (lenient-correct).
+**v1: stored value examples.** The prompt lists the values the model cannot guess, read from the snapshot so they stay exact: every value of the small enum columns (`venues.type`, `papers.type`, `institutions.type`, `paper_datasets.dataset`), the 16 benchmark names, and the eight most common publishers verbatim, with a note that names are stored as-is (use `LIKE`) and `country_code` is ISO alpha-2. It fixed exactly the two publisher errors (`'Elsevier'` → `'Elsevier BV'`), no regressions, for +305 input tokens per call (about $0.0001 more on Flash-Lite). The cheapest change with the clearest effect.
 
-Fan-out and over-broad matching are what the next experiments target: few-shot examples drawn from dev, and (if it helps with ten tables) schema linking.
+**v2 and v3: few-shot (`src/fewshot.py`).** Examples are question → gold SQL pairs from the dev pool `d001`–`d008`. Static shows all eight; dynamic shows the three most similar to the question by bge-small embedding (`eval/dev_question_emb.npz`, ScholarRAG's model), the exact question held out. Dynamic beat static by 2 points:
+- **Dynamic fixed `a069`** (citation fan-out): the nearest example was `d004`, which uses `COUNT(DISTINCT a.paper_id)` over the affiliation join, so the model switched from `COUNT(c.citing_id)` (41, wrong) to `COUNT(DISTINCT c.citing_id)` (13, right).
+- **Static broke `a056`** (a "how many" count): among the eight examples several are list queries (`SELECT name ... LIMIT`), which pushed the model to return a column list instead of `COUNT(*)`. Irrelevant examples can mislead; the relevant few help.
+
+**Still wrong under v3** (the leader): `a009`, the model searches the abstract too and matches "zero shot" loosely (127 rows vs 110); `a020`, a `SUM` over the country fan-out (needs a `DISTINCT (country, paper)` CTE, harder than the `COUNT(DISTINCT)` the example teaches). The chosen config so far is **v3**; schema linking and a Flash vs Flash-Lite comparison come next.
 
 ### Threat model
 
@@ -218,6 +221,7 @@ src/
 ├── evaluate.py             # execution accuracy, resumable runs, summaries
 ├── check_questions.py      # checks a question file before it is frozen
 ├── draft.py                # writes and checks one question at a time, freezes the sets (02_questions.ipynb)
+├── fewshot.py              # M3: dev few-shot examples, static and dynamic (bge-small)
 └── practice.py             # SQL exercises and their checker (00_sql_practice.ipynb)
 tests/                      # offline: fixture database + scripted LLM, no API calls
 00_sql_practice.ipynb       # 20 graded SQL exercises on the snapshot, in 6 levels
@@ -231,6 +235,7 @@ eval/
 ├── m0_*_sample.csv         # hand labels from 01_database.ipynb (corpus, dataset mentions)
 ├── m1_errors.csv           # M1: one label per wrong answer of the v0 baseline
 ├── redteam_sql.txt         # M2: 32 dangerous statements, each blocked by layers 2 and 3 (tests/test_redteam.py)
+├── dev_question_emb.npz    # M3: bge-small embeddings of the dev questions (for dynamic few-shot)
 ├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (v0_dev, v1_dev, …; a stopped run resumes)
 └── results_<name>.csv      # scores per question
 data/                       # not in git
@@ -258,7 +263,7 @@ Python 3.12, from `~/Projects/scholar-sql`:
    s = pipeline.ask(g, "Which 3 datasets are mentioned in the most papers?")
    print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
    ```
-9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name v1_dev --prompt-version v1` while developing; the test set only for reported runs. `--prompt-version` picks the prompt (`v0` schema only, `v1` + stored value examples). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
+9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name v1_dev --prompt-version v1` while developing; the test set only for reported runs. `--prompt-version` picks the prompt (`v0` schema only, `v1` + value examples, `v2` + static few-shot, `v3` + dynamic few-shot). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
 
 ## Known limitations
 

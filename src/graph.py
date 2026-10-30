@@ -14,14 +14,17 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-import db, guardrails
+import db, fewshot, guardrails
 
 PROMPT_VERSION = "v0"
 # Fitur prompt per versi, supaya setiap eksperimen M3 cuma mengubah satu hal dan bisa dibandingkan.
 PROMPT_FEATURES = {
-    "v0": set(),                    # baseline: schema saja, zero-shot
-    "v1": {"value_examples"},       # + contoh nilai kolom (lihat value_examples)
+    "v0": set(),                                            # baseline: schema saja, zero-shot
+    "v1": {"value_examples"},                               # + contoh nilai kolom (lihat value_examples)
+    "v2": {"value_examples", "fewshot_static"},             # v1 + 8 contoh dev tetap
+    "v3": {"value_examples", "fewshot_dynamic"},            # v1 + 3 contoh dev paling mirip (bge-small)
 }
+FEWSHOT_K = 3          # jumlah contoh untuk few-shot dinamis
 ENUM_COLUMNS = [("venues", "type"), ("papers", "type"), ("institutions", "type"), ("paper_datasets", "dataset")]
 MAX_ATTEMPTS = 3       # draft pertama + 2 perbaikan
 ANSWER_ROWS = 50       # baris hasil query yang dikirim ke LLM untuk menyusun jawaban
@@ -133,6 +136,8 @@ def build_system_sql(conn, prompt_version=PROMPT_VERSION):
     p = SYSTEM_SQL.format(schema=db.schema_text())
     if "value_examples" in features:
         p += "\n\n" + value_examples(conn)
+    if "fewshot_static" in features:
+        p += "\n\n" + fewshot.format(fewshot.static())
     return p
 
 
@@ -140,11 +145,18 @@ def build_graph(llm, conn, with_answer=True, max_attempts=MAX_ATTEMPTS, prompt_v
     """llm(system, prompt, schema) -> dict with 'parsed' (see llm.generate); conn from db.connect().
     with_answer=False stops after execution (SQL-only evaluation, one LLM call fewer per question).
     prompt_version picks the generate prompt (PROMPT_FEATURES)."""
-    system_sql = build_system_sql(conn, prompt_version)
+    base_system = build_system_sql(conn, prompt_version)
+    dynamic = "fewshot_dynamic" in PROMPT_FEATURES[prompt_version]
     allowed = db.table_names()
 
+    def system_for(question):   # contoh dinamis bergantung pada pertanyaan, jadi dirakit per pertanyaan
+        if dynamic:
+            block = fewshot.format(fewshot.dynamic(question, FEWSHOT_K))
+            return base_system + ("\n\n" + block if block else "")
+        return base_system
+
     def generate(s):
-        r = llm(system_sql, build_prompt(s["question"], s.get("draft_sql", ""), s.get("error", "")), SqlDraft)
+        r = llm(system_for(s["question"]), build_prompt(s["question"], s.get("draft_sql", ""), s.get("error", "")), SqlDraft)
         p = r["parsed"] or {"intent": "query", "sql": "", "reason": "the LLM did not return valid JSON"}
         step = {**_llm_step("generate", r), "intent": p["intent"], "sql": p["sql"]}   # setiap draf disimpan untuk EX tanpa repair
         return {"intent": p["intent"], "reason": p["reason"], "draft_sql": p["sql"], "error": "",
