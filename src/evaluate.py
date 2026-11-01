@@ -79,6 +79,7 @@ def run_eval(graph, questions, out_path, prompt_version=pipeline.PROMPT_VERSION)
                    "error": s.get("error", ""), "attempts": s.get("attempts", 0),
                    "guardrail_blocks": sum(1 for x in steps if x["node"] == "validate" and x.get("error")),
                    "columns": s.get("columns", []), "rows": s.get("rows", []), "answer": s.get("answer", ""),
+                   "grounded": s.get("grounded"), "unsupported": s.get("unsupported", []),
                    "seconds": round(time.perf_counter() - t0, 2),
                    "tokens_in": sum(x.get("tokens_in", 0) for x in steps),
                    "tokens_out": sum(x.get("tokens_out", 0) for x in steps), "steps": steps}
@@ -117,6 +118,7 @@ def score(questions, runs_path, conn):
                "difficulty": getattr(q, "difficulty", ""), "status": r["status"],
                "attempts": r["attempts"], "guardrail_blocks": r["guardrail_blocks"], "seconds": r["seconds"],
                "tokens_in": r["tokens_in"], "tokens_out": r["tokens_out"], "gold_truncated": False,
+               "grounded": (float(r["grounded"]) if r.get("grounded") is not None else float("nan")),
                "correct_first": float("nan"), "correct_lenient": float("nan")}
         if q.expected == "answer":
             gold = db.run(conn, q.gold_sql)
@@ -139,7 +141,7 @@ def score(questions, runs_path, conn):
 def summary(df, by="expected"):
     return df.groupby(by).agg(n=("qid", "size"), accuracy=("correct", "mean"),
                               first_draft=("correct_first", "mean"), lenient=("correct_lenient", "mean"),
-                              attempts=("attempts", "mean"),
+                              grounded=("grounded", "mean"), attempts=("attempts", "mean"),
                               guardrail_blocks=("guardrail_blocks", "sum"), seconds=("seconds", "mean"),
                               tokens_in=("tokens_in", "mean"), tokens_out=("tokens_out", "mean")).round(3)
 

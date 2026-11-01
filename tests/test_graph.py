@@ -88,3 +88,17 @@ def test_sql_only_mode_skips_the_answer_call(conn, fake_llm):
     llm = fake_llm(q("SELECT title FROM papers WHERE in_scholarrag = 1"))
     s = pipeline.ask(pipeline.build_graph(llm, conn, with_answer=False), "Which papers are in ScholarRAG?")
     assert s["status"] == "answered" and len(s["rows"]) == 2 and len(llm.calls) == 1
+
+
+def test_answer_grounding_passes_when_numbers_match(conn, fake_llm):
+    llm = fake_llm(q("SELECT COUNT(*) AS n FROM papers"), {"answer": "The database holds 4 papers."})
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "How many papers are there?")
+    assert s["grounded"] is True and s["unsupported"] == []
+
+
+def test_answer_grounding_flags_an_unsupported_number(conn, fake_llm):
+    # hasil cuma 4; jawaban menambah angka 99 yang tidak ada di hasil -> grounded False (dicatat, tidak diperbaiki)
+    llm = fake_llm(q("SELECT COUNT(*) AS n FROM papers"), {"answer": "There are 4 papers, cited 99 times."})
+    s = pipeline.ask(pipeline.build_graph(llm, conn), "How many papers are there?")
+    assert s["status"] == "answered" and s["grounded"] is False and "99" in s["unsupported"]
+    assert next(x for x in s["steps"] if x["node"] == "answer")["grounded"] is False

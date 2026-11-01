@@ -41,12 +41,12 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 173 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 185 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
-| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | 🔧 on dev (26 a0xx): value examples 80.8%→88.5%, dynamic few-shot →92.3% (v3, current best); static few-shot and repair-loop ablation negative; Flash no better than Flash-Lite (22/24 tie, Flash-Lite kept) (see Results) |
-| M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 answer, refusal and ask-back routes exist; number check pending |
+| M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ✅ on dev (26 a0xx): value examples 80.8%→88.5%, dynamic few-shot →92.3% (v3); static few-shot and repair-loop ablation negative; Flash no better than Flash-Lite (22/24 tie, Flash-Lite kept); schema linking skipped (10-table schema fits the prompt) (see Results) |
+| M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 number check implemented and tested (`src/grounding.py`): every number in the answer must come from the result, the row count or the question, else flagged (measure only, not repaired); unanswerable refusals point to ScholarRAG; grounded-share run on dev pending |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
 | M6 | FastAPI + UI, deployment | ⬜ |
 
@@ -203,6 +203,8 @@ Strict and lenient accuracy were equal on this subset (no extra-column errors am
 **Still wrong under v3** (the leader): `a009`, the model searches the abstract too and matches "zero shot" loosely (127 rows vs 110); `a020`, a `SUM` over the country fan-out (needs a `DISTINCT (country, paper)` CTE, harder than the `COUNT(DISTINCT)` the example teaches). The chosen config is **v3** on `gemini-3.5-flash-lite`; the model comparison is below.
 
 **Model: Flash-Lite vs Flash (v3).** The v3 prompt run on `gemini-3.5-flash` (`eval/runs/v3_flash_dev.jsonl`) against the `gemini-3.5-flash-lite` default (`eval/runs/v3_dev.jsonl`). Flash reached 24 of the 26 `a0xx` before the free-tier daily quota stopped it (`a083` and `a085` not run; Flash-Lite answers both correctly, so they cannot change the result). On the 24 both ran, accuracy was identical — **22/24 (91.7%) each**. The two they disagree on cancel out and are both `aggregate`: Flash-Lite gets `a016` and misses `a020`, Flash the reverse. For that same accuracy Flash was about **8× slower** (median 14.4 s vs 1.8 s) and spent about **6× the output tokens** (634 vs 100 per call — the extra is thinking tokens, which `src/llm.py` counts and the API bills), at equal input tokens (~2,100). Flash-Lite stays the default: on this Text-to-SQL task the larger model buys no accuracy for more latency and cost.
+
+**Schema linking** (the last M3 item) is skipped on purpose: the whole 10-table schema is about 2,100 input tokens and fits in every prompt, so there is no large schema to narrow down — it would add machinery without a problem to solve at this size.
 
 ### Threat model
 

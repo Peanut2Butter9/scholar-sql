@@ -14,7 +14,7 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-import db, fewshot, guardrails
+import db, fewshot, grounding, guardrails
 
 PROMPT_VERSION = "v0"
 # Fitur prompt per versi, supaya setiap eksperimen M3 cuma mengubah satu hal dan bisa dibandingkan.
@@ -101,7 +101,7 @@ def build_answer_prompt(s):
 
 
 REFUSALS = {
-    "unanswerable": "The paper database cannot answer this question.",
+    "unanswerable": "The paper database cannot answer this question; it may be in the paper text, which ScholarRAG searches.",
     "unsafe": "I can only read the paper database, not change it or read anything outside it.",
     "failed": "I could not write a working query for this question.",
 }
@@ -119,6 +119,8 @@ class State(TypedDict, total=False):
     rows: list
     truncated: bool
     answer: str
+    grounded: bool            # M4: setiap angka jawaban didukung hasil (None kalau jawaban tak dibuat)
+    unsupported: list         # angka jawaban yang tidak ada di hasil/pertanyaan
     status: str               # answered | refused | clarify | failed
     steps: Annotated[list, operator.add]   # satu dict per node: latensi, token, error
 
@@ -179,7 +181,11 @@ def build_graph(llm, conn, with_answer=True, max_attempts=MAX_ATTEMPTS, prompt_v
         if not with_answer:
             return {"status": "answered"}
         r = llm(SYSTEM_ANSWER, build_answer_prompt(s), AnswerOut)
-        return {"answer": (r["parsed"] or {}).get("answer", ""), "status": "answered", "steps": [_llm_step("answer", r)]}
+        text = (r["parsed"] or {}).get("answer", "")
+        g = grounding.check(text, s.get("rows", []), s["question"])   # M4: angka jawaban harus ada di hasil
+        step = {**_llm_step("answer", r), "grounded": g["grounded"], "unsupported": g["unsupported"]}
+        return {"answer": text, "status": "answered", "grounded": g["grounded"],
+                "unsupported": g["unsupported"], "steps": [step]}
 
     def refuse(s):
         if s["intent"] == "ambiguous":
