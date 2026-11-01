@@ -16,6 +16,7 @@ import db
 EVAL = db.ROOT / "eval"
 POOL_QIDS = [f"d{i:03d}" for i in range(1, 9)]   # d001-d008, satu contoh per kategori set A
 EMB_PATH = EVAL / "dev_question_emb.npz"
+TEST_EMB_PATH = EVAL / "test_question_emb.npz"   # soal test, di-encode offline untuk M5 (src/embed_questions.py)
 INTRO = "Worked examples (question and a correct SQLite query). Follow their patterns, not their exact values:"
 
 
@@ -42,8 +43,17 @@ def static():
 
 
 def _embeddings():
-    z = np.load(EMB_PATH, allow_pickle=True)
-    return list(z["questions"]), {q: v for q, v in zip(z["qids"], z["vecs"])}
+    """Cached (questions, {qid: vector}) for the dev set, plus the test set when its cache exists (M5).
+    Both are encoded offline with bge-small (src/embed_questions.py), so run time needs neither torch nor
+    the model. qids are unique across the two sets, so `questions` and the dict stay index-aligned."""
+    questions, by_qid = [], {}
+    for path in (EMB_PATH, TEST_EMB_PATH):
+        if not path.exists():
+            continue
+        z = np.load(path, allow_pickle=True)
+        questions += list(z["questions"])
+        by_qid.update((str(q), v) for q, v in zip(z["qids"], z["vecs"]))
+    return questions, by_qid
 
 
 def dynamic(question, k=3, pool_qids=POOL_QIDS):
@@ -56,7 +66,7 @@ def dynamic(question, k=3, pool_qids=POOL_QIDS):
 
 
 def _query_vector(question, cached_questions, by_qid):
-    """The question's cached embedding (dev), or one encoded now (test, production) with bge-small."""
+    """The question's cached embedding (dev or test cache), or one encoded now (production) with bge-small."""
     qids = list(by_qid)
     for i, cq in enumerate(cached_questions):
         if cq == question:

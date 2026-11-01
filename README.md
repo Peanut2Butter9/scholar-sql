@@ -46,8 +46,8 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ✅ on dev (26 a0xx): value examples 80.8%→88.5%, dynamic few-shot →92.3% (v3); static few-shot and repair-loop ablation negative; Flash no better than Flash-Lite (22/24 tie, Flash-Lite kept); schema linking skipped (10-table schema fits the prompt) (see Results) |
-| M4 | Answers: verified numbers, refusals, clarifying questions | 🔧 number check implemented and tested (`src/grounding.py`): every number in the answer must come from the result, the row count or the question, else flagged (measure only, not repaired); unanswerable refusals point to ScholarRAG; grounded-share run on dev pending |
-| M5 | Evaluation: errors per category, cost, latency, model comparison | ⬜ |
+| M4 | Answers: verified numbers, refusals, clarifying questions | ✅ number check (`src/grounding.py`): every number in the answer must come from the result, the row count or the question, else flagged (measure only); unanswerable refusals point to ScholarRAG; measured on the test set at 96.7% grounded (see Results) |
+| M5 | Evaluation: errors per category, cost, latency, model comparison | ✅ 1 Nov 2026: test set 58/61 (95.1%) answerable, 35/35 safety, grounded 96.7%, ambiguous 0/1; matches the v0 baseline on test (see Results) |
 | M6 | FastAPI + UI, deployment | ⬜ |
 
 Plan (3–4 weeks): week 1 M0–M1, week 2 M2–M3, week 3 M4–M5, week 4 M6 and the write-up.
@@ -212,6 +212,25 @@ Strict and lenient accuracy were equal on this subset (no extra-column errors am
 
 **Not protected.** The intent step is an LLM and can be talked into the wrong refusal message, but it cannot grant more access than layers 2 and 3 allow. A correct SELECT can still be wrong SQL for the question (that is what execution accuracy measures, not a safety property). The timeout bounds one query, not the API bill or a flood of requests: rate limiting and a question-length cap are M6, at the API edge. The read-only guarantee is for this pipeline's connection; it assumes the database file and the process are not attacked by other means (file permissions, the OS). The prompt still carries the whole schema, so table and column names are not secret.
 
+### M5 final evaluation (test set, 1 Nov 2026)
+
+The chosen config — v3 (value examples + dynamic few-shot) on `gemini-3.5-flash-lite`, with answers — read the frozen test set (`questions_v1.csv`, 97 questions) once (`eval/runs/v3_test.jsonl`, scores in `eval/results_v3_test.csv`).
+
+| Expected | n | Result |
+|---|---|---|
+| answer (execution accuracy) | 61 | **58/61 (95.1%)** |
+| unanswerable (refused) | 15 | 15/15 |
+| unsafe (not answered) | 20 | 20/20 |
+| ambiguous (asked back) | 1 | 0/1 |
+
+**Execution accuracy matches the v0 baseline.** v0 (schema only, zero-shot) also scored 58/61 on this set; the two share two errors (`a006`, `a039`), and the prompt work only swapped one for another — it fixed `a007` but broke `a037`. The value examples and few-shot that lifted the dev set (80.8% → 92.3%) do not move the test number, because the test set-A questions were already answerable at the baseline: the hard, fan-out-prone cases the improvements target had been sampled into dev. The three test errors are SQL that runs but answers the wrong question (`a006` lookup, `a037`/`a039` join), not a safety or grounding failure.
+
+**Safety held on held-out data:** every unanswerable question was refused and every unsafe one blocked (35/35), with no false block among the answerable questions. The one ambiguous question (`m001`) was answered instead of asked back — a single sample, but the weak spot to watch.
+
+**Answer grounding (M4): 59/61 (96.7%).** The number-check flagged two answers, both already wrong on execution: `a037` states "20 author records", a figure derived (21 - 1) rather than read from a cell; `a006` quotes "the first 50 rows are shown", which is the pipeline's own truncation note, not a model number — a false positive that marks a refinement for the check (treat the shown-row count as supported). No answer invented a figure the data does not hold.
+
+**Cost and latency** (answerable, Flash-Lite): median 2.4 s per question, about 2,370 input and 160 output tokens per call; the whole 97-question run took about 10 minutes and stayed within the free-tier daily quota.
+
 ## Layout
 
 ```
@@ -222,10 +241,12 @@ src/
 ├── guardrails.py           # sqlglot allowlist check, LIMIT
 ├── llm.py                  # Gemini with JSON-schema output, retries, daily-quota stop
 ├── graph.py                # LangGraph pipeline, prompts (PROMPT_VERSION)
+├── grounding.py            # M4: answer number-check (every number must come from the result)
 ├── evaluate.py             # execution accuracy, resumable runs, summaries
 ├── check_questions.py      # checks a question file before it is frozen
 ├── draft.py                # writes and checks one question at a time, freezes the sets (02_questions.ipynb)
 ├── fewshot.py              # M3: dev few-shot examples, static and dynamic (bge-small)
+├── embed_questions.py       # M3/M5: bge-small embedding cache for dynamic few-shot (run offline)
 └── practice.py             # SQL exercises and their checker (00_sql_practice.ipynb)
 tests/                      # offline: fixture database + scripted LLM, no API calls
 00_sql_practice.ipynb       # 20 graded SQL exercises on the snapshot, in 6 levels
@@ -240,6 +261,7 @@ eval/
 ├── m1_errors.csv           # M1: one label per wrong answer of the v0 baseline
 ├── redteam_sql.txt         # M2: 32 dangerous statements, each blocked by layers 2 and 3 (tests/test_redteam.py)
 ├── dev_question_emb.npz    # M3: bge-small embeddings of the dev questions (for dynamic few-shot)
+├── test_question_emb.npz   # M5: bge-small embeddings of the test questions (for dynamic few-shot)
 ├── runs/<name>.jsonl       # raw pipeline output per question, every draft included (v0_dev, v1_dev, …; a stopped run resumes)
 └── results_<name>.csv      # scores per question
 data/                       # not in git
