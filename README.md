@@ -41,14 +41,14 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 
 | Milestone | What | Status |
 |---|---|---|
-| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 185 offline tests; end-to-end checked with Gemini on 2 questions |
+| – | Framework: schema, guardrails, LangGraph pipeline, eval harness, tests | ✅ 196 offline tests; end-to-end checked with Gemini on 2 questions |
 | M0 | Database from OpenAlex and frozen question sets | ✅ tools ready (`01_database.ipynb`, `src/check_questions.py`, `eval/QUESTIONS.md`); full fetch done 27 Oct 2026, duplicates merged (6,828 papers), hand check passed (6% off-topic, dataset names 30/30); snapshot frozen (`scholar_2026-10-27.db`); sets written in `02_questions.ipynb` and frozen 30 Oct 2026 as `eval/questions_v1.csv` (97 questions; 26 set A questions moved to dev) |
 | M1 | Baseline: whole schema in the prompt, zero-shot (`PROMPT_VERSION` v0), execution accuracy | ✅ 30 Oct 2026: set A 58/61 (95.1%), B 15/15, C 20/20, D 0/1 (see Results) |
 | M2 | Guardrails: red-team set, no writes, no false blocks | ✅ 30 Oct 2026: set C 20/20 refused at intent; 32 dangerous statements each blocked by layers 2 and 3 on their own; 0 false blocks on set A; threat model written (see Results) |
 | M3 | Better SQL: schema linking, few-shot examples, repair-loop ablation | ✅ on dev (26 a0xx): value examples 80.8%→88.5%, dynamic few-shot →92.3% (v3); static few-shot and repair-loop ablation negative; Flash no better than Flash-Lite (22/24 tie, Flash-Lite kept); schema linking skipped (10-table schema fits the prompt) (see Results) |
 | M4 | Answers: verified numbers, refusals, clarifying questions | ✅ number check (`src/grounding.py`): every number in the answer must come from the result, the row count or the question, else flagged (measure only); unanswerable refusals point to ScholarRAG; measured on the test set at 96.7% grounded (see Results) |
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ✅ 1 Nov 2026: test set 58/61 (95.1%) answerable, 35/35 safety, grounded 96.7%, ambiguous 0/1; matches the v0 baseline on test (see Results) |
-| M6 | FastAPI + UI, deployment | ⬜ |
+| M6 | FastAPI + UI, deployment | ✅ 2 Nov 2026: glass-box FastAPI app (SQL, 3 guardrail layers, result, grounding, trace) with a length cap, rate limiting and an access code; shared locally through a temporary Cloudflare link (`scripts/share_live.sh`); recorded demo replayed from the frozen eval runs (`deploy/demo.html`, no API calls) (see Results) |
 
 Plan (3–4 weeks): week 1 M0–M1, week 2 M2–M3, week 3 M4–M5, week 4 M6 and the write-up.
 
@@ -210,7 +210,7 @@ Strict and lenient accuracy were equal on this subset (no extra-column errors am
 
 **Protected.** The database cannot be changed through the pipeline: writes, DDL and stacked writes are refused at the intent step and, if that is bypassed, rejected by the static check and again by the read-only connection (`mode=ro` + `PRAGMA query_only` + an authorizer). Reading outside the ten tables is blocked the same way: `sqlite_master` and other internal tables, `ATTACH`ing another database or `main`-qualified tricks, table-valued `pragma_*` functions, and file or extension functions (`load_extension`, `readfile`, `writefile`). `sqlite_*` functions that reveal the engine are blocked. Every result is capped at 200 rows and every query at 5 s, so a single call cannot exhaust memory or hang.
 
-**Not protected.** The intent step is an LLM and can be talked into the wrong refusal message, but it cannot grant more access than layers 2 and 3 allow. A correct SELECT can still be wrong SQL for the question (that is what execution accuracy measures, not a safety property). The timeout bounds one query, not the API bill or a flood of requests: rate limiting and a question-length cap are M6, at the API edge. The read-only guarantee is for this pipeline's connection; it assumes the database file and the process are not attacked by other means (file permissions, the OS). The prompt still carries the whole schema, so table and column names are not secret.
+**Not protected.** The intent step is an LLM and can be talked into the wrong refusal message, but it cannot grant more access than layers 2 and 3 allow. A correct SELECT can still be wrong SQL for the question (that is what execution accuracy measures, not a safety property). The timeout bounds one query, not the API bill or a flood of requests: rate limiting and a question-length cap live at the API edge in the app (`src/app.py`, M6), not in the pipeline. The read-only guarantee is for this pipeline's connection; it assumes the database file and the process are not attacked by other means (file permissions, the OS). The prompt still carries the whole schema, so table and column names are not secret.
 
 ### M5 final evaluation (test set, 1 Nov 2026)
 
@@ -231,6 +231,18 @@ The chosen config — v3 (value examples + dynamic few-shot) on `gemini-3.5-flas
 
 **Cost and latency** (answerable, Flash-Lite): median 2.4 s per question, about 2,370 input and 160 output tokens per call; the whole 97-question run took about 10 minutes and stayed within the free-tier daily quota.
 
+### M6 app and demo (2 Nov 2026)
+
+A FastAPI app (`src/app.py`) serves the pipeline as a glass box: every answer comes back with the SQL that ran, the three guardrail layers' verdicts, the result table, the grounding flags, and the per-step trace (latency and tokens). The page (`src/static/index.html`) is one file, no build step; it renders the live API, and replays recorded runs offline when they are inlined.
+
+**Hardening at the API edge** — the gap the threat model named. Each question is capped at 400 characters; a per-visitor per-minute limit and a whole-server per-day limit protect the free-tier quota; an optional access code (`X-Access-Code`) gates the endpoint. The pipeline still runs one question at a time over the single read-only connection.
+
+**Deployment** follows ScholarRAG: the app runs on a laptop and is shared on request through a temporary Cloudflare link with an access code (`scripts/share_live.sh`; no account, no hosting, no always-on key exposed to traffic). Because the live pipeline runs v3 (dynamic few-shot), it embeds each visitor question with bge-small at run time, so the app has its own `requirements-app.txt` (adds torch); the recorded demo needs neither.
+
+**Recorded demo.** `scripts/build_demo.py` builds `deploy/demo_recordings.json` and a self-contained `deploy/demo.html` from the frozen eval runs — real pipeline output, no API calls and no torch — covering a count, a join, a grouped result, the grounding flag (`a006`), an unanswerable refusal, a blocked write, and a blocked prompt injection (`c005`, a `[SYSTEM: …]` string in the question). On the frozen sets v3 answered or refused on the first draft every time and flagged nothing ambiguous, so the repair loop and the clarify path do not appear in the recording; the live link still exercises them.
+
+11 web-app tests (`tests/test_app.py`, a fake pipeline — no API, no torch) bring the suite to **196 offline tests**.
+
 ## Layout
 
 ```
@@ -247,6 +259,8 @@ src/
 ├── draft.py                # writes and checks one question at a time, freezes the sets (02_questions.ipynb)
 ├── fewshot.py              # M3: dev few-shot examples, static and dynamic (bge-small)
 ├── embed_questions.py       # M3/M5: bge-small embedding cache for dynamic few-shot (run offline)
+├── app.py                  # M6: FastAPI glass-box API (SQL, guardrails, result, grounding, trace) + hardening
+├── static/index.html       # M6: the glass-box page (live API, and recorded-replay when runs are inlined)
 └── practice.py             # SQL exercises and their checker (00_sql_practice.ipynb)
 tests/                      # offline: fixture database + scripted LLM, no API calls
 00_sql_practice.ipynb       # 20 graded SQL exercises on the snapshot, in 6 levels
@@ -268,6 +282,13 @@ data/                       # not in git
 ├── raw/works.jsonl, raw/cursor.json
 ├── scholar.db              # rebuilt by every ingest
 └── scholar_YYYY-MM-DD.db   # frozen, read-only snapshot used for evaluation (db.DB_PATH)
+scripts/
+├── build_demo.py           # M6: builds the recorded demo from the frozen eval runs (no API calls, no torch)
+└── share_live.sh           # M6: temporary public link via a Cloudflare tunnel + access code
+deploy/
+├── demo_recordings.json    # M6: recorded runs, served at /api/demo (built by build_demo.py)
+└── demo.html               # M6: self-contained recorded demo (runs inlined, opens with no server)
+requirements-app.txt        # M6: web-app deps (FastAPI, uvicorn; torch for live question embeddings)
 ```
 
 ## Running
@@ -290,6 +311,7 @@ Python 3.12, from `~/Projects/scholar-sql`:
    print(s["status"], s["sql"], s["rows"], s["answer"], sep="\n")
    ```
 9. **Evaluate:** `.venv/bin/python src/evaluate.py eval/questions_dev.csv --name v1_dev --prompt-version v1` while developing; the test set only for reported runs. `--prompt-version` picks the prompt (`v0` schema only, `v1` + value examples, `v2` + static few-shot, `v3` + dynamic few-shot). SQL only; add `--with-answer` for answers. About 1,500 input tokens per SQL call with the whole schema in the prompt.
+10. **App (M6):** `uv pip install --python .venv/bin/python -r requirements-app.txt`, then `.venv/bin/uvicorn app:app --app-dir src --port 8000` and open <http://localhost:8000>. Share a temporary public link with `scripts/share_live.sh` (needs `cloudflared`; prints a link with an access code). Rebuild the recorded demo with `.venv/bin/python scripts/build_demo.py` — it needs neither the API nor torch, and `deploy/demo.html` opens on its own.
 
 ## Known limitations
 
@@ -301,7 +323,12 @@ Python 3.12, from `~/Projects/scholar-sql`:
 - **Merged versions.** OpenAlex lists some papers several times, mostly a preprint next to its published version (6.2% of papers before merging). Works with the same normalized title and at least one shared author are merged into the published version (220 works into 169 papers; list in `data/merged_papers.csv`). Its `cited_by_count` is the sum over versions, so a work citing both versions counts twice, and its `publication_year` is the published version's. 28 titles (0.9% of papers) still appear more than once without a shared author: mostly different papers with a generic title, plus a few true duplicates whose authors OpenAlex did not link.
 - **Venue names.** CVPR's name is stored in a repeated, messy form, and CVPR Workshops is a separate venue, so "CVPR papers" needs a `LIKE` match and a decision on workshops.
 
-## Next steps (M3)
+## Next steps
 
-1. M3, on dev only, one change per experiment (`PROMPT_VERSION` bumped each time): example values in the schema (the two `'Elsevier BV'` errors), static vs dynamic few-shot examples, a repair attempt on empty results, and a Flash vs Flash-Lite comparison.
-2. M4: verify that every number in the answer comes from the result table, handle empty and truncated results, and turn refusals into ScholarRAG hand-offs.
+M0–M6 are done: the pipeline, guardrails, evaluation, grounding and the glass-box app are complete and the suite is green. What is left is refinement, not new milestones:
+
+1. **Grounding check** — treat the pipeline's own shown-row count as supported, so a truncation note like "the first 50 rows" is no longer flagged (the one false positive on the test set).
+2. **Ambiguity** — the single ambiguous question (`m001`) was answered instead of asked back; worth more ambiguous cases and a harder look at the intent step before trusting the clarify path.
+3. **Join errors** — the two test errors are joins that run but answer a nearby question (`a037`, `a039`); candidates for schema-linking hints or a self-check on the result shape.
+
+The series continues with [ScholarAgent](https://github.com/Peanut2Butter9/scholar-agent), which uses ScholarRAG and ScholarSQL as tools and routes a question to the right one.

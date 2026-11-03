@@ -1,0 +1,12 @@
+# Libraries for the ScholarSQL web app (src/app.py) only; the pipeline and notebooks use requirements.txt.
+#
+# The live app runs the chosen config (v3: dynamic few-shot), which embeds each visitor question with
+# bge-small at run time, so it needs torch + sentence-transformers. The recorded demo
+# (deploy/demo_recordings.json) is built offline from the frozen eval runs and needs neither.
+#
+# Installs on top of requirements.txt (langgraph, google-genai, sqlglot, pandas, numpy, pydantic, python-dotenv).
+fastapi==0.120.4
+uvicorn[standard]==0.38.0
+httpx==0.28.1            # TestClient (tests/test_app.py)
+torch==2.9.1             # hanya untuk embedding pertanyaan live; demo rekaman tidak memakainya
+sentence-transformers==5.1.2
