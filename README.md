@@ -50,8 +50,6 @@ One LangGraph graph (`src/graph.py`). `generate` returns an intent and SQL in on
 | M5 | Evaluation: errors per category, cost, latency, model comparison | ✅ 1 Nov 2026: test set 58/61 (95.1%) answerable, 35/35 safety, grounded 96.7%, ambiguous 0/1; matches the v0 baseline on test (see Results) |
 | M6 | FastAPI + UI, deployment | ✅ 2 Nov 2026: glass-box FastAPI app (SQL, 3 guardrail layers, result, grounding, trace) with a length cap, rate limiting and an access code; shared locally through a temporary Cloudflare link (`scripts/share_live.sh`); recorded demo replayed from the frozen eval runs (`deploy/demo.html`, no API calls) (see Results) |
 
-Plan (3–4 weeks): week 1 M0–M1, week 2 M2–M3, week 3 M4–M5, week 4 M6 and the write-up.
-
 ## Database
 
 SQLite at `data/scholar.db`, built by `src/ingest_openalex.py`. `schema.sql` is both the DDL and the schema description the LLM reads, so its column comments must stay accurate.
